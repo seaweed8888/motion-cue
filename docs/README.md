@@ -43,3 +43,5 @@ records, not the current product specification.
 planning document. Its proposed repository tree, toolchain and implementation
 status are historical. Current instructions live in the project and component
 READMEs above.
+
+- [Optional Kubernetes deployment](reference/kubernetes.md): control ownership, MQTT bridge, containers and recovery checks.

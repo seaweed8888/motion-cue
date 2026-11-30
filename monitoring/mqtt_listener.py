@@ -24,22 +24,44 @@ class Listener:
         self.client.on_message = self.on_message
         self.client.max_queued_messages_set(4)
         self.client.connect_async(config["broker"], port, 5)
+        self.remote = config.get("role", "agent") == "backend"
+        if self.remote:
+            router.publish = lambda payload: self.client.publish(
+                self.topic + "host-request", payload, qos=0, retain=False)
 
     def on_connect(self, client, userdata, flags, reason, properties):
         self.router.connection(not reason.is_failure)
         if not reason.is_failure:
+            if self.remote:
+                client.subscribe(self.topic + "host-state", 0)
+                return
+            client.subscribe(self.topic + "host-request", 0)
             client.subscribe([(self.topic + "status", 0), (self.topic + "events", 0)])
             if self.telemetry is not None:
                 client.subscribe(self.topic + "telemetry", 0)
 
     def on_message(self, client, userdata, message):
         kind = message.topic.rsplit("/", 1)[-1]
-        if len(message.payload) > (65536 if kind == "telemetry" else 8192):
+        if len(message.payload) > (65536 if kind in ("telemetry", "host-state") else 8192):
             if kind == "telemetry" and self.telemetry is not None:
                 self.telemetry(None, message.retain)
             return
         try:
             msg = json.loads(message.payload)
+            if kind == "host-request" and not self.remote:
+                with self.router.lock:
+                    if (message.retain or not isinstance(msg, dict) or msg.get("v") != 1
+                            or msg.get("device_id") != self.router.device_id
+                            or not isinstance(msg.get("lease"), str)):
+                        return
+                    issued = self.router.leases.pop(msg["lease"], None)
+                    if issued is None or self.router.clock() - issued > 1.2:
+                        return
+                    if msg.get("action") == "mode":
+                        self.router.command(msg["value"])
+                    elif msg.get("action") == "mappings":
+                        self.router.remap(msg["value"])
+                return
             if kind == "telemetry" and self.telemetry is not None:
                 self.telemetry(msg, message.retain)
             else:
@@ -55,8 +77,16 @@ class Listener:
                 raise RuntimeError("Could not start MQTT network loop")
             while not self.stop_event.wait(0.4):
                 pulse = self.router.pulse()
-                if self.client.is_connected():
+                if self.client.is_connected() and pulse is not None:
                     self.client.publish(self.topic + "control", json.dumps(pulse), qos=0, retain=False)
+                    # Separate one-use request token keeps UI requests off device leases.
+                    import uuid
+                    with self.router.lock:
+                        lease = uuid.uuid4().hex
+                        self.router.leases[lease] = self.router.clock()
+                        state = dict(v=1, device_id=self.router.device_id, lease=lease,
+                                     state=self.router.snapshot())
+                    self.client.publish(self.topic + "host-state", json.dumps(state), qos=0, retain=False)
         except Exception as exc:
             self.close()
             self.router.connection(False, error=f"MQTT worker stopped: {exc}")

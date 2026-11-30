@@ -88,3 +88,5 @@ Mappings are not persisted.
 
 Test with the manual simulator before enabling keys. Never count manual fixture
 events as recognized gestures. Focus the slideshow before actual use.
+
+For the optional split Windows-agent/Kubernetes backend, see [deployment guide](../docs/reference/kubernetes.md). The one-host rule applies to control agents; backend-role monitors are passive.

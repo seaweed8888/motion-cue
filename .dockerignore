@@ -1,0 +1,5 @@
+.git
+.venv
+graphify-out
+**/__pycache__
+monitoring/config.json

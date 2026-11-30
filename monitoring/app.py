@@ -8,6 +8,7 @@ import time
 from .event_router import Router
 from .keyboard_output import Keyboard, KEYS
 from .mqtt_listener import Listener
+from .remote import RemoteRouter
 
 WEB = Path(__file__).parent / "web"
 
@@ -35,6 +36,9 @@ def make_handler(router):
                                                   f"127.0.0.1:{self.server.server_port}")
 
         def do_GET(self):
+            if self.path in ("/healthz", "/readyz"):
+                ready = self.path == "/healthz" or router.broker
+                return self.reply(200 if ready else 503, {"ok": ready})
             if not self.valid_host():
                 return self.reply(403, {"error": "Invalid host"})
             if self.path == "/favicon.ico":
@@ -87,10 +91,13 @@ def main():
     parser.add_argument("--enable-keyboard", action="store_true")
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text())
-    router = Router(config["device_id"], Keyboard(args.enable_keyboard))
+    role = config.get("role", "agent")
+    if role not in ("agent", "backend") or (role == "backend" and args.enable_keyboard):
+        parser.error("role must be agent or backend; backend cannot enable keyboard")
+    router = (RemoteRouter if role == "backend" else Router)(config["device_id"], Keyboard(args.enable_keyboard))
     listener = Listener(config, router)
     threading.Thread(target=listener.run, daemon=True).start()
-    server = ThreadingHTTPServer(("127.0.0.1", config.get("web_port", 8765)), make_handler(router))
+    server = ThreadingHTTPServer((config.get("web_bind", "127.0.0.1"), config.get("web_port", 8765)), make_handler(router))
     print(f"Dashboard: http://127.0.0.1:{server.server_port} (keyboard {'ON' if args.enable_keyboard else 'dry-run'})")
     try:
         server.serve_forever()

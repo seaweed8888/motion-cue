@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: motioncue-broker
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: motioncue-broker}
+  template:
+    metadata:
+      labels: {app: motioncue-broker}
+    spec:
+      containers:
+        - name: broker
+          image: eclipse-mosquitto:2.0
+          ports:
+            - containerPort: 1883
+          readinessProbe:
+            tcpSocket: {port: 1883}
+          livenessProbe:
+            tcpSocket: {port: 1883}
+          volumeMounts:
+            - {name: config, mountPath: /mosquitto/config, readOnly: true}
+      volumes:
+        - name: config
+          secret: {secretName: motioncue-broker}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: motioncue-broker
+spec:
+  selector: {app: motioncue-broker}
+  ports:
+    - {port: 1883, targetPort: 1883}
