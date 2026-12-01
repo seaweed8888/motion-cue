@@ -16,9 +16,9 @@ python -m training.preprocess data/partner1-day1
 # Preprocess each other session the same way, then list all sessions.
 $sessions = @('data/partner1-day1', 'data/partner1-day2', 'data/partner1-day3', 'data/partner2-day1', 'data/partner2-day2', 'data/partner2-day3')
 python -m training.train @sessions data/splits.json --output models/baseline
-python -m training.evaluate models/baseline/model.pkl @sessions --split validation
-python -m training.evaluate models/baseline/model.pkl @sessions --split test
-python -m training.export_model models/baseline/model.pkl --output firmware/include/gesture_model.h
+# Open models/baseline/confusion_matrix.png, then evaluate and export the chosen variant.
+python -m training.evaluate models/baseline/unaugmented/model.pkl @sessions --split test
+python -m training.export_model models/baseline/unaugmented/model.pkl --output firmware/include/gesture_model.h
 ```
 
 The collector opens an interactive Windows terminal workflow by default. Keys
@@ -64,29 +64,71 @@ missed gestures; automatic segmentation is not a substitute for annotations.
 The split JSON assigns complete sessions, e.g.
 `{"train":["partner1/partner1-day1","partner2/partner2-day1"],"validation":["partner1/partner1-day2","partner2/partner2-day2"],"test":["partner1/partner1-day3","partner2/partner2-day3"]}`.
 Use globally unique recording IDs. Every split needs all four labels and both
-users. Choose splits before augmentation; `--augment` affects training only.
+users. Choose splits before augmentation. Augmentation affects training only.
 Mark externally augmented recordings or events with `"augmented": true`.
 Training and evaluation reject marked events assigned to validation or test.
-No augmentation is the baseline. Tune rejection threshold on validation only.
+Tune rejection threshold on validation only.
 Run untouched test evaluation once the model and threshold are fixed.
 Evaluation reports segmentation misses separately from classification scores.
 Reprocess older event lists to get complete miss counts. The report records
 SHA-256 hashes for the model and event files. Choose a new output folder or
 pass `--overwrite` when repeating an evaluation.
 
-With `--augment`, originals are retained and every training feature vector gets
-one Gaussian-jittered copy (noise standard deviation: 1% of that feature's
-training standard deviation). Constant features stay unchanged. Ordinary labeled
-events also receive ADASYN oversampling toward the largest ordinary class size;
-neighbor distances use standardized ordinary training features. ADASYN's rounded
-allocations can leave class counts slightly unequal. Balanced classes need no
-ADASYN samples; classes with fewer than two events, no cross-class neighbors, or
-rounded allocations of zero are skipped with a warning and still receive jitter.
+## Data augmentation
 
-Reviewed events supplied through `--hard-examples`, or carrying `hard_example`
-metadata, receive jitter only and are excluded from ADASYN's neighbor pool.
-Mining itself still saves original windows for review. Augmentation runs after
-session splitting, never on validation/test events, and uses a fixed seed.
+Every `training.train` run produces three models.
+
+- `unaugmented/` uses one feature row per original window.
+- `augmented-5/` adds one copy per method for five rows per window.
+- `augmented-9/` uses those same five rows at a given strength and adds an
+  opposite copy per method for nine rows per window. Copies use opposite feature noise, shorter and
+  longer durations, opposite rotations around the same axis, and weaker and
+  stronger motion around the same resting baseline.
+
+Each variant folder contains a pickle and metadata. The run folder contains one
+`confusion_matrix.png` with three side-by-side panels. Each panel shows its fitted
+training sample count. The title gives the shared validation sample count. The
+old `--augment` flag is optional and produces the same three models.
+
+| Variant | How it is generated |
+| --- | --- |
+| Feature jitter | Add Gaussian noise with a standard deviation of 1% of each feature's training standard deviation. |
+| Speed | Linearly resample all six IMU channels together with the window duration scaled by 0.85–1.15. |
+| Grip rotation | Rotate the accelerometer and gyroscope vectors together by up to 8° around a random axis. |
+| Motion intensity | Scale all six channels' deviations from the first sample by 0.9–1.1, retaining that initial baseline. |
+
+Add `--tune-augmentation-strength` to try **0.5×, 0.75×, and 1.0×** of the
+perturbations above. The multiplier scales the noise, duration change, rotation
+angle, and intensity change together. For example, 0.5× halves the rotation
+range to ±4° and the intensity range to 0.95–1.05. Omit the flag for fixed 1.0×
+strength.
+
+Tuning picks the highest validation macro F1 at the configured rejection
+threshold independently for Augmented 5 and Augmented 9. Ties favor the weaker
+strength. The selected strength appears in the comparison PNG and in the
+variant's `metadata.json`, which also records the validation score for each
+candidate. With warm-start sample-weight tuning enabled, the run tries every
+strength and weight combination and records the best score per strength plus
+the weight scores at the winning strength. That runs 28 candidate fits across
+the three variants.
+
+The three waveform variants are applied to segmented IMU windows before feature
+extraction. Augmentation uses a fixed seed, runs in memory after session splitting,
+and applies only to training rows, including any `--hard-examples` replays.
+Validation and test use their original windows, and the recording and event files
+stay intact.
+
+```powershell
+python -m training.train @sessions data/splits.json --tune-augmentation-strength --output models/baseline
+# Preprocess new sessions, then add them to $sessions and the train split.
+python -m training.train @sessions data/splits.json --warm-start models/baseline --tune-augmentation-strength --tune-new-sample-weight --output models/refined
+```
+
+The augmented warm-start branches augment the combined original and newly
+collected training windows when fitting the added trees. The unaugmented branch
+omits windows marked `augmented`. Validation-selected weights follow each source
+window and its variants. Compare the three matrices before choosing a model for
+final test evaluation.
 
 ## Hard examples and warm start
 
@@ -98,9 +140,9 @@ sessions assigned to train; retain the original held-out assignments.
 
 ```powershell
 $hard = 'data/partner1-day1/processed/hard_examples.json'
-python -m training.mine_hard_examples models/baseline/model.pkl @sessions data/splits.json --output $hard
+python -m training.mine_hard_examples models/baseline/unaugmented/model.pkl @sessions data/splits.json --output $hard
 # Review labels and samples in $hard, then:
-python -m training.train @sessions data/splits.json --hard-examples $hard --warm-start models/baseline/model.pkl --add-trees 20 --output models/refined
+python -m training.train @sessions data/splits.json --hard-examples $hard --warm-start models/baseline --add-trees 20 --output models/refined
 ```
 
 The mining output is a JSON array of ordinary processed events: `user_id`,
@@ -118,14 +160,26 @@ Keep the original training data for class coverage and ordinary examples. This
 is replay of difficult data, not generation of new measurements. Mine fresh
 training sessions to find failures beyond those already fitted by the model.
 
-`--warm-start` loads a trusted local pickle, retains all existing trees, and fits
-`--add-trees` new trees (default 20) on the combined training data. Old trees do
-not change. Without `--warm-start`, training fits a fresh forest; hard-example
-replay works in either mode. Warm start requires matching feature/class schemas
-and configuration parameters other than tree count. Config `n_estimators` only
+Pass the prior run folder to `--warm-start` to extend each variant from its
+matching parent. For an older two-model run, both augmented variants extend its
+`augmented/model.pkl`. Passing a trusted model pickle uses that parent for all
+three variants. Each warm start retains all parent trees and fits `--add-trees`
+new trees (default 20) on the combined training data. A fresh run fits all three
+forests from scratch. Warm start requires
+matching feature/class schemas and configuration parameters other than tree
+count. Config `n_estimators` only
 controls fresh training. Existing split assignments must stay fixed, though new
 training sessions may be added. Synthetic ancestry stays marked and requires
 `--allow-synthetic` throughout. Use a new output model path to keep the baseline.
+
+Add `--tune-new-sample-weight` to the warm-start command to try weights of
+0.5, 1, 2, and 4 for events from training sessions absent from the parent model's
+split file. Replayed events and augmented variants get the weight of their source
+session. Earlier sessions have weight 1. Each candidate starts
+from the same parent and adds the same number of trees. The candidate with the
+highest validation macro F1 at the configured rejection threshold wins. Ties
+prefer 1, then 0.5, then 2, then 4. `metadata.json` records the selected weight
+and all four scores. Test scores are calculated only by a separate evaluation run.
 
 Evaluate the refined model on validation before final test evaluation. More
 trees increase firmware size and inference cost; check export and device limits

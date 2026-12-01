@@ -1,9 +1,6 @@
-"""Training feature augmentation and raw-window perturbations for fixtures."""
-import warnings
+"""Training feature and IMU window augmentation."""
 import numpy as np
-from imblearn.over_sampling import ADASYN
-from sklearn.preprocessing import StandardScaler
-from .features import validate
+from .features import extract, validate
 
 
 def augment(samples, rng):
@@ -17,38 +14,46 @@ def augment(samples, rng):
     return result
 
 
-def augment_features(x, y, hard_examples, rng):
-    """Keep originals; jitter all rows and apply ADASYN only to ordinary rows."""
-    x, y = np.asarray(x, dtype=np.float32), np.asarray(y)
-    hard_examples = np.asarray(hard_examples, dtype=bool)
-    if (x.ndim != 2 or len(x) == 0 or y.shape != (len(x),)
-            or hard_examples.shape != y.shape or not np.isfinite(x).all()):
-        raise ValueError("Expected finite features with one label and hard-example flag per row")
-    features = [x, x + rng.normal(0, .01 * x.std(axis=0), x.shape)]
-    labels = [y, y]
-    ordinary, targets = x[~hard_examples], y[~hard_examples]
-    classes, counts = np.unique(targets, return_counts=True)
-    if len(classes) > 1:
-        scaler = StandardScaler().fit(ordinary)
-        scaled = scaler.transform(ordinary)
-        for label, count in zip(classes, counts):
-            if count == counts.max():
-                continue
-            if count < 2:
-                warnings.warn(f"ADASYN skipped class {label}: needs at least two ordinary events",
-                              stacklevel=2)
-                continue
-            sampler = ADASYN(sampling_strategy={label: int(counts.max())},
-                             n_neighbors=min(5, int(count) - 1),
-                             random_state=int(rng.integers(2**31)))
-            try:
-                sampled, sampled_labels = sampler.fit_resample(scaled, targets)
-            except (RuntimeError, ValueError) as error:
-                if ("Not any neigbours belong to the majority class" not in str(error)
-                        and "No samples will be generated" not in str(error)):
-                    raise
-                warnings.warn(f"ADASYN skipped class {label}: {error}", stacklevel=2)
-                continue
-            features.append(scaler.inverse_transform(sampled[len(ordinary):]))
-            labels.append(sampled_labels[len(ordinary):])
-    return np.concatenate(features).astype(np.float32), np.concatenate(labels)
+def augment_window(samples, rng, paired=False, strength=1.0):
+    """Make separate speed, grip rotation, and motion intensity variants."""
+    samples = validate(samples)
+    t = samples[:, 0].astype(np.float64) - float(samples[0, 0])
+    duration_scale = rng.uniform(.85, 1.15)
+    axis = rng.normal(size=3)
+    axis /= np.linalg.norm(axis)
+    angle = strength * rng.uniform(-np.deg2rad(8), np.deg2rad(8))
+    intensity_scale = rng.uniform(.9, 1.1)
+    vectors = samples[:, 1:].reshape(-1, 2, 3)
+    rest = samples[0, 1:]
+    variants = []
+    for direction in ((1, -1) if paired else (1,)):
+        scale = 1 + direction * strength * (duration_scale - 1)
+        count = max(3, round((len(t) - 1) * scale) + 1)
+        source_times = np.linspace(0, t[-1], count)
+        speed = np.column_stack([source_times * scale,
+                                 *(np.interp(source_times, t, channel) for channel in samples[:, 1:].T)])
+
+        c, s = np.cos(angle), np.sin(direction * angle)
+        grip = samples.copy()
+        rotated = c * vectors + s * np.cross(axis, vectors) + (1 - c) * (vectors @ axis)[..., None] * axis
+        grip[:, 1:] = rotated.reshape(-1, 6)
+
+        intensity = samples.copy()
+        scale = 1 + direction * strength * (intensity_scale - 1)
+        intensity[:, 1:] = rest + scale * (samples[:, 1:] - rest)
+        variants.extend((speed, grip, intensity))
+    return variants
+
+
+def augment_features(windows, y, rng, paired=False, strength=1.0):
+    """Return features in blocks, with each block following source window order."""
+    x = np.asarray([extract(window) for window in windows], dtype=np.float32)
+    y = np.asarray(y)
+    if x.ndim != 2 or len(x) == 0 or y.shape != (len(x),) or not np.isfinite(x).all():
+        raise ValueError("Expected finite features with one label per row")
+    noise = strength * rng.normal(0, .01 * x.std(axis=0), x.shape)
+    jittered = (x + noise, x - noise) if paired else (x + noise,)
+    raw_variants = [tuple(extract(variant) for variant in augment_window(window, rng, paired, strength))
+                    for window in windows]
+    blocks = (x, *jittered, *zip(*raw_variants))
+    return np.concatenate(blocks).astype(np.float32), np.tile(y, len(blocks))

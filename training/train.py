@@ -1,13 +1,17 @@
 import argparse
+from copy import deepcopy
 import json
 from pathlib import Path
 import pickle
+from tempfile import TemporaryDirectory
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import f1_score
 import yaml
 from .features import extract, FEATURE_VERSION, FEATURE_COUNT
 from .augment import augment_features
 from .preprocess import load_events
+from .report import predict_labels, save_confusion_comparison
 from .session_paths import check_session_spelling, session_key
 
 
@@ -57,20 +61,98 @@ def load_model(path, splits):
     return artifact
 
 
+def tune_new_sample_weight(model, x, y, new_samples, validation_x, validation_y, threshold):
+    best_model, best_score, best_weight = None, -1, 1.0
+    scores = {}
+    for weight in (1.0, 0.5, 2.0, 4.0):
+        sample_weight = None if weight == 1.0 else np.where(new_samples, weight, 1.0)
+        candidate = deepcopy(model).fit(x, y, sample_weight=sample_weight)
+        predictions = predict_labels(candidate, validation_x, threshold)
+        score = f1_score(validation_y, predictions, labels=list(range(4)), average="macro", zero_division=0)
+        scores[str(weight)] = float(score)
+        if score > best_score:
+            best_model, best_score, best_weight = candidate, score, weight
+    return best_model, dict(weight=best_weight, validation_macro_f1=scores)
+
+
+def fit_variant(args, variant, train, splits, config, validation_x, validation_y, threshold):
+    augmented = variant != "unaugmented"
+    windows = [e["samples"] for e in train]
+    labels = [e["label"] for e in train]
+    parent_path = Path(args.warm_start) if args.warm_start else None
+    if parent_path is not None and parent_path.is_dir():
+        run = parent_path
+        parent_path = run / variant / "model.pkl"
+        legacy_augmented = run / "augmented" / "model.pkl"
+        if augmented and not parent_path.exists() and legacy_augmented.is_file():
+            parent_path = legacy_augmented
+    parent = load_model(parent_path, splits) if parent_path is not None else None
+    if parent:
+        if parent["synthetic"] and not args.allow_synthetic:
+            raise ValueError("Synthetic models require --allow-synthetic")
+        model = parent["model"]
+        for key, value in config.items():
+            if key not in ("n_estimators", "warm_start") and model.get_params()[key] != value:
+                raise ValueError(f"Warm start must keep model parameter: {key}")
+        model.set_params(warm_start=True,
+                         n_estimators=len(model.estimators_) + (args.add_trees or 20))
+    else:
+        model = RandomForestClassifier(**config)
+    new_samples = None
+    if args.tune_new_sample_weight:
+        prior_sessions = set(parent["splits"]["train"])
+        new_samples = np.array([session_key(event) not in prior_sessions for event in train])
+        if not new_samples.any():
+            raise ValueError(f"Weight tuning requires events from a new training session in {variant}")
+    strengths = (0.5, 0.75, 1.0) if augmented and args.tune_augmentation_strength else (1.0,)
+    scores = {}
+    best_score = -1.0
+    for strength in strengths:
+        if augmented:
+            x, y = augment_features(windows, labels, np.random.default_rng(250),
+                                    paired=variant == "augmented-9", strength=strength)
+        else:
+            x, y = [extract(window) for window in windows], labels
+        weight_tuning = None
+        if new_samples is not None:
+            mask = np.tile(new_samples, len(x) // len(train))
+            candidate, weight_tuning = tune_new_sample_weight(
+                model, x, y, mask, validation_x, validation_y, threshold)
+        else:
+            candidate = (deepcopy(model) if len(strengths) > 1 else model).fit(x, y)
+        predictions = predict_labels(candidate, validation_x, threshold)
+        score = float(f1_score(validation_y, predictions, average="macro"))
+        scores[str(strength)] = score
+        if score > best_score:
+            best_score, best_model, best_predictions = score, candidate, predictions
+            details = dict(validation_macro_f1=score, augmentation_strength=strength if augmented else None)
+            if weight_tuning is not None:
+                details["new_sample_weight_tuning"] = weight_tuning
+    if len(strengths) > 1:
+        details["augmentation_strength_tuning"] = dict(validation_macro_f1=scores)
+    return best_model, len(x), parent_path, bool(parent and parent["synthetic"]), best_predictions, details
+
+
 def main():
     parser = argparse.ArgumentParser(description="Train or warm-start trusted local forest models")
     parser.add_argument("events", nargs="+", help="Session folders or processed event JSON files")
     parser.add_argument("splits")
     parser.add_argument("--output", required=True, help="New model folder, e.g. models/baseline")
     parser.add_argument("--config", default="training/configs/random_forest.yaml")
-    parser.add_argument("--augment", action="store_true")
+    parser.add_argument("--augment", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--allow-synthetic", action="store_true")
     parser.add_argument("--hard-examples", help="Reviewed mined event JSON to replay in training")
-    parser.add_argument("--warm-start", help="Trusted local model pickle to extend")
+    parser.add_argument("--warm-start", help="Trusted local training run folder or model pickle to extend")
     parser.add_argument("--add-trees", type=int, help="Number of new trees (warm start only; default 20)")
+    parser.add_argument("--tune-new-sample-weight", action="store_true",
+                        help="Select a weight for new training sessions using validation macro F1 (warm start only)")
+    parser.add_argument("--tune-augmentation-strength", action="store_true",
+                        help="Select 0.5, 0.75, or 1 times the default augmentation strength using validation macro F1")
     args = parser.parse_args()
     if args.add_trees is not None and (not args.warm_start or args.add_trees <= 0):
         parser.error("--add-trees requires --warm-start and a positive integer")
+    if args.tune_new_sample_weight and not args.warm_start:
+        parser.error("--tune-new-sample-weight requires --warm-start")
     output = Path(args.output)
     if output.exists():
         parser.error(f"Model folder already exists: {output}")
@@ -83,7 +165,6 @@ def main():
                 raise ValueError("Hard examples must belong to training sessions")
             if event["label"] not in range(4):
                 raise ValueError("Hard examples need a reviewed label from 0 to 3")
-            event.setdefault("hard_example", {})
         events += extra
     if any(e.get("synthetic") for e in events) and not args.allow_synthetic:
         raise ValueError("Synthetic fixtures require --allow-synthetic; not measured performance")
@@ -93,42 +174,45 @@ def main():
     if not 0 <= threshold <= 1:
         raise ValueError("Rejection threshold must be between 0 and 1")
     train = split["train"]
-    x, y = [extract(e["samples"]) for e in train], [e["label"] for e in train]
-    if args.augment:
-        rng = np.random.default_rng(250)
-        x, y = augment_features(x, y, ["hard_example" in e for e in train], rng)
-    parent = load_model(args.warm_start, splits) if args.warm_start else None
-    if parent:
-        if parent["synthetic"] and not args.allow_synthetic:
-            raise ValueError("Synthetic models require --allow-synthetic")
-        model = parent["model"]
-        for key, value in config.items():
-            if key not in ("n_estimators", "warm_start") and model.get_params()[key] != value:
-                raise ValueError(f"Warm start must keep model parameter: {key}")
-        model.set_params(warm_start=True,
-                         n_estimators=len(model.estimators_) + (args.add_trees or 20))
-    else:
-        model = RandomForestClassifier(**config)
-    model.fit(x, y)
-    artifact = dict(model=model, feature_version=FEATURE_VERSION, threshold=threshold,
-                    synthetic=bool(parent and parent["synthetic"]) or any(e.get("synthetic") for e in events),
-                    splits=splits)
-    metadata = dict(name=output.name, feature_count=FEATURE_COUNT, parameters=model.get_params(),
-                    training_events=len(train), augmented=args.augment, event_sources=args.events,
-                    hard_examples=args.hard_examples, parent_model=args.warm_start,
-                    **{k: v for k, v in artifact.items() if k != "model"})
-    metadata_json = json.dumps(metadata, indent=2)
-    model_bytes = pickle.dumps(artifact)
-    output.mkdir(parents=True)
-    try:
-        (output / "metadata.json").write_text(metadata_json, encoding="utf-8")
-        (output / "model.pkl").write_bytes(model_bytes)
-    except BaseException:
-        (output / "model.pkl").unlink(missing_ok=True)
-        (output / "metadata.json").unlink(missing_ok=True)
-        output.rmdir()
-        raise
-    print(f"Saved model to {output}; trained on {len(train)} events with validation/test held out")
+    unaugmented = train
+    if any(event.get("augmented") for event in train):
+        unaugmented = split_events([event for event in events if not event.get("augmented")], splits)["train"]
+    validation_x = [extract(event["samples"]) for event in split["validation"]]
+    validation_y = [event["label"] for event in split["validation"]]
+    synthetic_data = any(event.get("synthetic") for event in events)
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as temporary:
+        staging = Path(temporary) / "run"
+        comparison = []
+        synthetic_run = False
+        for variant, label, training_rows in (("unaugmented", "Non-augmented", unaugmented),
+                                              ("augmented-5", "Augmented 5", train),
+                                              ("augmented-9", "Augmented 9", train)):
+            model, fitted_rows, parent_path, synthetic_parent, predictions, details = fit_variant(
+                args, variant, training_rows, splits, config, validation_x, validation_y, threshold)
+            artifact = dict(model=model, feature_version=FEATURE_VERSION, threshold=threshold,
+                            synthetic=synthetic_parent or synthetic_data, splits=splits)
+            metadata = dict(name=f"{output.name}/{variant}", feature_count=FEATURE_COUNT,
+                            parameters=model.get_params(), training_events=len(training_rows), fitted_rows=fitted_rows,
+                            rows_per_window=fitted_rows // len(training_rows),
+                            augmented=variant != "unaugmented", event_sources=args.events,
+                            hard_examples=args.hard_examples, parent_model=str(parent_path) if parent_path else None,
+                            **details,
+                            **{k: v for k, v in artifact.items() if k != "model"})
+            if "augmentation_strength_tuning" in details:
+                label += f" · {details['augmentation_strength']:g}× strength"
+            folder = staging / variant
+            folder.mkdir(parents=True)
+            (folder / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+            (folder / "model.pkl").write_bytes(pickle.dumps(artifact))
+            comparison.append((label, fitted_rows, predictions))
+            synthetic_run |= artifact["synthetic"]
+        save_confusion_comparison(validation_y, comparison, staging / "confusion_matrix.png", synthetic_run)
+        if output.exists():
+            raise FileExistsError(f"Model folder already exists: {output}")
+        staging.rename(output)
+    print(f"Saved all three model variants and their validation comparison to {output}")
 
 
 if __name__ == "__main__":

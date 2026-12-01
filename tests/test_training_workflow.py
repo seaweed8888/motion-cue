@@ -11,6 +11,8 @@ from training.augment import augment
 
 
 def test_training_evaluation_export_and_preprocess(tmp_path,monkeypatch):
+    from matplotlib.figure import Figure
+
     window=json.loads(Path("tests/fixtures/window.json").read_text())
     rng=np.random.default_rng(4)
     events=[]
@@ -21,13 +23,13 @@ def test_training_evaluation_export_and_preprocess(tmp_path,monkeypatch):
             for label in range(4):
                 for repeat in range(3):
                     samples = window
-                    if split == "train":
+                    if split == "train" and repeat == 2:
                         samples = augment(window, rng)
                         samples[:, 1] += label
                         samples = samples.tolist()
                     events.append(dict(user_id=user,session_id=split,
                         recording_id=f"{user}-{split}-{label}-{repeat}",label=label,
-                        synthetic=True, augmented=split == "train", samples=samples))
+                        synthetic=True, augmented=split == "train" and repeat == 2, samples=samples))
     sources = []
     for split in splits:
         session = tmp_path / split
@@ -40,12 +42,43 @@ def test_training_evaluation_export_and_preprocess(tmp_path,monkeypatch):
         sources.append(str(session))
     splits_path=tmp_path/"splits.json"
     splits_path.write_text(json.dumps(splits))
-    model_folder = tmp_path / "baseline"
-    model = model_folder / "model.pkl"
-    monkeypatch.setattr(sys,"argv",["train",*sources,str(splits_path),"--output",str(model_folder),"--allow-synthetic"])
+    run = tmp_path / "baseline"
+    savefig = Figure.savefig
+    comparison_titles = []
+
+    def inspect_comparison(fig, path, *args, **kwargs):
+        if Path(path).parent.name == "run":
+            assert len(fig.axes) == 3
+            comparison_titles.extend([fig.get_suptitle(), *(ax.get_title() for ax in fig.axes)])
+            assert len({ax.images[0].get_clim() for ax in fig.axes}) == 1
+        return savefig(fig, path, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", inspect_comparison)
+    monkeypatch.setattr(sys, "argv", ["train", *sources, str(splits_path), "--output", str(run),
+                                     "--allow-synthetic", "--tune-augmentation-strength"])
     train.main()
-    metadata = json.loads((model_folder / "metadata.json").read_text())
-    assert metadata["splits"] == splits and metadata["event_sources"] == sources
+    assert {p.name for p in run.iterdir()} == {"augmented-5", "augmented-9", "unaugmented", "confusion_matrix.png"}
+    assert (run / "confusion_matrix.png").read_bytes().startswith(b"\x89PNG")
+    assert comparison_titles == ["SYNTHETIC FIXTURE · Validation confusion matrices · 24 validation samples per model",
+                                 "Non-augmented\n16 training samples", "Augmented 5 · 0.5× strength\n120 training samples",
+                                 "Augmented 9 · 0.5× strength\n216 training samples"]
+    for variant, fitted_rows in (("unaugmented", 16), ("augmented-5", 120), ("augmented-9", 216)):
+        folder = run / variant
+        assert {p.name for p in folder.iterdir()} == {"model.pkl", "metadata.json"}
+        metadata = json.loads((folder / "metadata.json").read_text())
+        assert metadata["splits"] == splits and metadata["event_sources"] == sources
+        assert metadata["augmented"] is (variant != "unaugmented")
+        assert metadata["fitted_rows"] == fitted_rows
+        assert metadata["rows_per_window"] == fitted_rows // metadata["training_events"]
+        if variant == "unaugmented":
+            assert metadata["augmentation_strength"] is None
+            assert "augmentation_strength_tuning" not in metadata
+        else:
+            assert metadata["augmentation_strength"] == .5
+            assert metadata["augmentation_strength_tuning"]["validation_macro_f1"] == {
+                "0.5": .1, "0.75": .1, "1.0": .1}
+    model_folder = run / "unaugmented"
+    model = model_folder / "model.pkl"
     for split in ("validation", "test"):
         monkeypatch.setattr(sys, "argv", ["evaluate", str(model), *sources, "--split", split])
         evaluate.main()

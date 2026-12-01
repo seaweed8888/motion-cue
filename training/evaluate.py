@@ -4,10 +4,10 @@ import json
 from pathlib import Path
 import pickle
 from tempfile import TemporaryDirectory
-import numpy as np
-from sklearn.metrics import classification_report, confusion_matrix, ConfusionMatrixDisplay
+from sklearn.metrics import classification_report, confusion_matrix
 from .features import extract
 from .preprocess import read_event_sources
+from .report import predict_labels, save_confusion_matrix
 from .session_paths import check_session_spelling, session_key
 from .train import split_events
 
@@ -44,9 +44,7 @@ def main():
     if any(miss.get("augmented", False) for miss in misses):
         raise ValueError(f"Augmented recordings cannot enter the {args.split} split")
     synthetic = artifact["synthetic"] or any(e.get("synthetic", False) for e in (*rows, *misses))
-    scores = artifact["model"].predict_proba([extract(e["samples"]) for e in rows])
-    prediction = np.argmax(scores, axis=1)
-    prediction[np.max(scores, axis=1) < artifact["threshold"]] = 0
+    prediction = predict_labels(artifact["model"], [extract(e["samples"]) for e in rows], artifact["threshold"])
     truth = [e["label"] for e in rows]
     metrics = dict(split=args.split, synthetic=synthetic,
                    model_sha256=sha256(model_bytes).hexdigest(), event_sources=sources,
@@ -55,18 +53,11 @@ def main():
                    report=classification_report(truth, prediction, labels=list(range(4)), output_dict=True, zero_division=0),
                    confusion_matrix=confusion_matrix(truth, prediction, labels=list(range(4))).tolist(),
                    full_pipeline_metrics="Not measured: requires continuous real handling trials")
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as temporary:
         staging = Path(temporary)
-        ConfusionMatrixDisplay.from_predictions(truth, prediction, labels=list(range(4)))
-        try:
-            plt.title(f"{'SYNTHETIC FIXTURE · ' if synthetic else ''}{args.split}")
-            plt.savefig(staging / "confusion_matrix.png")
-        finally:
-            plt.close()
+        save_confusion_matrix(truth, prediction, staging / "confusion_matrix.png",
+                              f"{'SYNTHETIC FIXTURE · ' if synthetic else ''}{args.split}")
         (staging / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
         if args.overwrite and output.is_dir():
             for name in ("confusion_matrix.png", "metrics.json"):

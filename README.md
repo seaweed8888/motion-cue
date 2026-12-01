@@ -58,22 +58,39 @@ Install the training dependencies with
    not match to a detected window.
 3. **Split and train.** In `data/splits.json`, assign whole `user/session` groups
    to train, validation, or test. Train a Random Forest on 55 features per
-   window. Augmentation and replay of reviewed hard examples use training
-   sessions only.
+   window. Each training run saves three models with one, five, or nine rows
+   per training window and one image comparing their validation confusion
+   matrices. Add `--tune-augmentation-strength` to select the strength for each
+   augmented model on validation. See [data augmentation](training/README.md#data-augmentation).
 4. **Evaluate and export.** Use validation to select the model and rejection
    threshold, then evaluate once on held-out test sessions. Reports record
    input hashes and keep segmentation misses separate from classifier scores.
    Export a reviewed model as a C header for the firmware.
 
+### Training files
+
 ```text
-data/<session>/raw/                   JSON recordings
-data/<session>/processed/events.json  Segmented windows and missed annotations
-data/splits.json                      Session assignments
-models/<name>/model.pkl               Trained model
-models/<name>/metadata.json           Training settings and inputs
-models/<name>/validation/             Validation metrics and plot
-models/<name>/test/                   Test metrics and plot
+data/
+├── splits.json
+└── <session>/
+    ├── raw/
+    └── processed/events.json
+
+models/<run>/
+├── confusion_matrix.png
+├── unaugmented/
+│   ├── model.pkl
+│   └── metadata.json
+├── augmented-5/
+│   ├── model.pkl
+│   └── metadata.json
+└── augmented-9/
+    ├── model.pkl
+    └── metadata.json
 ```
+
+Explicit final evaluation writes `test/metrics.json` and
+`test/confusion_matrix.png` under the chosen variant.
 
 Generated recordings, processed data, and model folders are ignored by Git.
 See the [training commands](training/README.md), [data layout](data/README.md),
