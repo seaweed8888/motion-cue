@@ -1,6 +1,7 @@
 """Native local IMU/model studio: python monitoring/dashboard.py."""
 import argparse
 from collections import deque
+from getpass import getuser
 import json
 import math
 from pathlib import Path
@@ -12,7 +13,7 @@ from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 if __package__ in (None, ""):
@@ -21,8 +22,9 @@ if __package__ in (None, ""):
 from monitoring.event_router import Router
 from monitoring.keyboard_output import Keyboard
 from monitoring.local_broker import run_with_broker
-from monitoring.live import FEATURE_VERSION, LABELS, ROOT, LiveMonitor
+from monitoring.live import FEATURE_VERSION, LABELS, ROOT, LiveMonitor, ModelApprovalRequired, saved_episodes
 from monitoring.mqtt_listener import Listener
+from training.session_paths import session_name
 
 
 def text_label(text, name=""):
@@ -158,16 +160,19 @@ class TiltView(QWidget):
 class Dashboard(QWidget):
     task_finished = Signal(str, object)
 
-    def __init__(self, router, monitor=None, settings=None):
+    def __init__(self, router, monitor=None, settings=None, *, user=None):
         super().__init__()
         if router.keyboard.enabled:
             raise ValueError("The live testing dashboard requires keyboard output disabled")
         self.router = router
         self.monitor = monitor or LiveMonitor(router.device_id)
         self.settings = settings if settings is not None else QSettings("MotionCue", "Studio")
+        self.recording_user = user if user is not None else self.settings.value("user") or getuser()
+        self.active_session = None
         self._jobs = set()
         self._closed = False
         self._close_after_save = False
+        self._mining_checked = False
         self.task_finished.connect(self.finish_task)
         self.setWindowTitle("Motion Cue — Live studio")
         self.resize(1440, 900)
@@ -186,7 +191,8 @@ class Dashboard(QWidget):
         left_layout.addWidget(text_label("Model", "section"))
         self.models = QComboBox()
         self.models.setAccessibleName("Local trained model")
-        self.models.currentIndexChanged.connect(self.load_selected_model)
+        self.models.addItem("Choose a model…", "")
+        self.models.currentIndexChanged.connect(lambda _: self.load_selected_model(confirm=True))
         left_layout.addWidget(self.models)
         self.reload = QPushButton("Refresh model library")
         self.reload.setObjectName("quiet")
@@ -205,39 +211,51 @@ class Dashboard(QWidget):
         form.addRow("Accel. onset", self.acceleration)
         form.addRow("Gyro onset", self.rotation)
         left_layout.addLayout(form)
-        reset = QPushButton("Reset thresholds")
-        reset.setObjectName("quiet")
-        reset.clicked.connect(self.reset_thresholds)
-        left_layout.addWidget(reset, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.reset = QPushButton("Reset thresholds")
+        self.reset.setObjectName("quiet")
+        self.reset.clicked.connect(self.reset_thresholds)
+        left_layout.addWidget(self.reset, alignment=Qt.AlignmentFlag.AlignLeft)
         self.divider(left_layout)
-        left_layout.addWidget(text_label("Collect & label", "section"))
-        self.user = QLineEdit(self.settings.value("user", ""))
-        self.user.setPlaceholderText("User")
-        self.user.setToolTip("User identifier, for example partner1")
-        self.user.setAccessibleName("Recording user")
+        left_layout.addWidget(text_label("Hard Example Mining", "section"))
         self.session = QLineEdit(self.settings.value("session", ""))
-        self.session.setPlaceholderText("Session")
-        self.session.setToolTip("Name the session before recording or when reviewing a stopped take.")
-        self.session.setAccessibleName("Recording session")
-        identity = QHBoxLayout()
-        identity.addWidget(self.user)
-        identity.addWidget(self.session)
-        left_layout.addLayout(identity)
+        self.session.setPlaceholderText("Session name")
+        self.session.setAccessibleName("Session name")
+        self.session.setToolTip(f"Session name for recordings by {self.recording_user}.")
+        left_layout.addWidget(self.session)
         self.record_label = QComboBox()
         self.record_label.setAccessibleName("Gesture label for this recording")
         self.record_label.setToolTip("Record one gesture type per take; this label covers the entire recording.")
         for key, label in LABELS.items():
             self.record_label.addItem(label.replace("_", " ").capitalize(), int(key))
+        self.actual_caption = text_label("Actual label", "muted")
+        self.actual_caption.setBuddy(self.record_label)
+        left_layout.addWidget(self.actual_caption)
         left_layout.addWidget(self.record_label)
+        self.inferred_caption = text_label("Inferred label", "muted")
+        self.inferred_label = QComboBox()
+        self.inferred_label.setAccessibleName("Inferred label for this take")
+        self.inferred_label.setPlaceholderText("Available after Stop")
+        for i in range(self.record_label.count()):
+            self.inferred_label.addItem(self.record_label.itemText(i), self.record_label.itemData(i))
+        self.inferred_label.setCurrentIndex(-1)
+        self.inferred_caption.setBuddy(self.inferred_label)
+        left_layout.addWidget(self.inferred_caption)
+        left_layout.addWidget(self.inferred_label)
+        self.record_label.currentIndexChanged.connect(self.refresh)
+        self.inferred_label.currentIndexChanged.connect(self.refresh)
         row = QHBoxLayout()
         self.record = QPushButton("Record")
         self.record.setObjectName("primary")
         self.record.clicked.connect(self.start_recording)
         self.stop = QPushButton("Stop")
         self.stop.clicked.connect(self.stop_recording)
+        self.session_button = QPushButton("Start session")
+        self.session_button.clicked.connect(self.toggle_session)
+        self.session.returnPressed.connect(self.session_button.click)
+        row.addWidget(self.session_button)
         row.addWidget(self.record)
         row.addWidget(self.stop)
-        self.save = QPushButton("Save take")
+        self.save = QPushButton("Save mismatch")
         self.save.setObjectName("primary")
         self.save.clicked.connect(self.save_recording)
         self.discard = QPushButton("Discard")
@@ -249,6 +267,14 @@ class Dashboard(QWidget):
         left_layout.addLayout(row)
         self.capture_status = text_label("", "muted")
         left_layout.addWidget(self.capture_status)
+        left_layout.addWidget(text_label("V Record    C Stop\nS Save    X Discard    Q Close", "muted"))
+        self.episodes = QListWidget()
+        self.episodes.setObjectName("episodes")
+        self.episodes.setAccessibleName("Saved episodes in this session")
+        self.episodes.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.episodes.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.episodes.setFixedHeight(140)
+        left_layout.addWidget(self.episodes)
         left_layout.addStretch()
         middle = QWidget()
         center = QVBoxLayout(middle)
@@ -309,7 +335,10 @@ class Dashboard(QWidget):
         outer.addWidget(self.notice)
         QShortcut(QKeySequence("F11"), self, activated=self.toggle_fullscreen)
         QShortcut(QKeySequence("Escape"), self, activated=self.leave_fullscreen)
-        self.models.addItem("Choose a model…", "")
+        for key, action in (("V", self.record.click), ("C", self.stop.click), ("S", self.save.click),
+                            ("X", self.discard.click), ("Q", self.close)):
+            shortcut = QShortcut(QKeySequence(key), self, activated=action)
+            shortcut.setAutoRepeat(False)
         for key, control in (("confidence", self.threshold), ("acceleration", self.acceleration),
                              ("rotation", self.rotation)):
             try:
@@ -379,19 +408,26 @@ class Dashboard(QWidget):
         self.models.blockSignals(False)
         self.load_selected_model()
 
-    def load_selected_model(self):
+    def load_selected_model(self, *, confirm=False):
         path = self.models.currentData()
         self.monitor.clear_model()
         if not path:
             self.model_info.setText("No model loaded. Add a trained .pkl to models/.")
-            self.settings.setValue("model", "")
+            if confirm:
+                self.settings.remove("model")
+                self.settings.remove("model_sha256")
             return
+        digest = (self.settings.value("model_sha256", "") or "") if path == self.settings.value("model", "") else ""
+        self.start_model_load(path, digest, confirm)
+
+    def start_model_load(self, path, digest, confirm):
+        self._model_request = path, digest, confirm
         self.model_info.setText("Loading model…")
         self.models.setEnabled(False)
         self.reload.setEnabled(False)
         for control in (self.threshold, self.acceleration, self.rotation):
             control.setEnabled(False)
-        self.run_task("model", lambda: self.monitor.read_model(path))
+        self.run_task("model", lambda: self.monitor.read_model(path, approved_digest=digest))
 
     def run_task(self, kind, action):
         if kind in self._jobs:
@@ -417,32 +453,71 @@ class Dashboard(QWidget):
         if kind == "model":
             for control in (self.threshold, self.acceleration, self.rotation):
                 control.setEnabled(True)
-        if isinstance(result, Exception):
-            self.error.setText(f"Could not {dict(library='scan models', model='load model', save='save take')[kind]}: {result}")
+        if isinstance(result, ModelApprovalRequired):
+            path, _, confirm = self._model_request
+            if confirm and QMessageBox.question(
+                    self, "Trust this model?",
+                    f"Only open model files from sources you trust.\n\n{path}\n\nSHA-256 {result.digest}",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                self.start_model_load(path, result.digest, confirm=True)
+                return
+            self.models.blockSignals(True)
+            self.models.setCurrentIndex(0)
+            self.models.blockSignals(False)
+            self.model_info.setText("Select the model to approve its current contents.")
+        elif isinstance(result, Exception):
+            action = dict(library="scan models", model="load model", save="save take",
+                          analyze="review mining take", session="start session")
+            self.error.setText(f"Could not {action[kind]}: {result}")
             if kind == "model":
                 self.model_info.setText("Model could not be loaded. Choose another model.")
             self._close_after_save = False
         elif kind == "library":
             self.populate_models(result)
         elif kind == "model":
-            previous = self.settings.value("model", "")
+            path, digest, _ = self._model_request
+            same_model = path == self.settings.value("model", "") and digest == self.settings.value("model_sha256", "")
             confidence = self.threshold.value()
             self.monitor.install_model(result)
-            self.threshold.setValue(confidence if str(result[0]) == previous else self.monitor.threshold)
+            self.threshold.setValue(confidence if same_model else self.monitor.threshold)
             self.apply_thresholds()
             self.model_info.setText("Fixture model · test only" if self.monitor.synthetic_model
                                     else "Model ready · 4 classes · 55 features")
             self.settings.setValue("model", str(result[0]))
+            self.settings.setValue("model_sha256", digest)
             self.error.clear()
+        elif kind == "session":
+            self.active_session, episodes = result
+            self.session.setText(self.active_session)
+            self.settings.setValue("session", self.active_session)
+            self.settings.setValue("user", self.recording_user)
+            self.episodes.clear()
+            for path, label, inferred in episodes:
+                self.add_episode(path, label, inferred)
+            self.error.clear()
+            self.notice.clear()
         elif kind == "save":
-            self.settings.setValue("session", self.session.text().strip())
+            if self.active_session is not None:
+                self.add_episode(result, self.record_label.currentData(), self.inferred_label.currentData())
+            self.inferred_label.setCurrentIndex(-1)
             self.notice.setText(f"Saved to {result}")
             self.error.clear()
             if self._close_after_save:
                 self._close_after_save = False
                 self.close()
                 return
+        elif kind == "analyze":
+            self.inferred_label.setCurrentIndex(self.inferred_label.findData(result))
         self.refresh()
+        if kind in ("session", "save") and not isinstance(result, Exception):
+            self.episodes.scrollToBottom()
+        if kind == "analyze":
+            (self.save if self.save.isEnabled() else self.discard).setFocus()
+        elif kind == "session" and not isinstance(result, Exception):
+            (self.record if self.record.isEnabled() else self.session_button).setFocus()
+        elif kind == "save" and not isinstance(result, Exception):
+            (self.record if self.record.isEnabled() else self.session_button).setFocus()
 
     def motion_pose(self):
         x, y, online = self.monitor.motion_pose()
@@ -459,29 +534,70 @@ class Dashboard(QWidget):
         self.acceleration.setValue(1.2)
         self.rotation.setValue(.7)
 
-    def start_recording(self):
+    def toggle_session(self):
+        if self.monitor.recording is not None or self._jobs & {"session", "save"}:
+            return
+        if self.active_session is not None:
+            self.active_session = None
+            self.refresh()
+            self.session.setFocus()
+            self.session.selectAll()
+            return
         try:
-            self.monitor.start_recording(self.user.text(), self.session.text(), self.record_label.currentData())
-            self.settings.setValue("user", self.user.text().strip())
+            name = session_name(self.session.text())
+        except ValueError as exc:
+            self.error.setText(str(exc))
+            self.refresh()
+            self.session.setFocus()
+            return
+        self.run_task("session", lambda: (name, saved_episodes(self.recording_user, name)))
+        self.refresh()
+
+    def add_episode(self, path, label, inferred):
+        actual = LABELS.get(str(label), "unlabeled").replace("_", " ").capitalize()
+        title = f"Episode {self.episodes.count() + 1} · {actual}"
+        if inferred is not None:
+            prediction = LABELS.get(str(inferred), "unknown").replace("_", " ").capitalize()
+            title += f"\nInferred {prediction}"
+        item = QListWidgetItem(title)
+        item.setToolTip(str(path))
+        self.episodes.addItem(item)
+
+    def start_recording(self):
+        if self.active_session is None:
+            return
+        try:
+            self.monitor.start_recording(self.recording_user, self.active_session, self.record_label.currentData())
+            self._mining_checked = False
+            self.inferred_label.setCurrentIndex(-1)
             self.error.clear()
+            self.notice.clear()
         except ValueError as exc:
             self.error.setText(str(exc))
         self.refresh()
+        if self.stop.isEnabled():
+            self.stop.setFocus()
 
     def stop_recording(self):
         self.monitor.stop_recording()
         self.refresh()
+        if self.save.isEnabled():
+            self.save.setFocus()
 
     def save_recording(self):
-        session = self.session.text().strip()
-        self.run_task("save", lambda: self.monitor.save_recording(session=session))
+        if not self.save.isEnabled():
+            return
+        actual, inferred = self.record_label.currentData(), self.inferred_label.currentData()
+        self.run_task("save", lambda: self.monitor.save_hard_example(actual_label=actual, inferred_label=inferred))
         self.refresh()
 
     def discard_recording(self):
         self.monitor.discard_recording()
+        self.inferred_label.setCurrentIndex(-1)
         self.notice.setText("Unsaved take discarded.")
         self.error.clear()
         self.refresh()
+        (self.record if self.record.isEnabled() else self.session_button).setFocus()
 
     def refresh(self):
         host, live = self.router.snapshot(), self.monitor.snapshot()
@@ -528,20 +644,46 @@ class Dashboard(QWidget):
                                       for item in live["history"][:3])
                              or "")
         state = live["recording_state"]
+        idle, review, saving = state == "idle", state == "review", "save" in self._jobs
+        opening = "session" in self._jobs
+        self.episodes.setVisible(self.active_session is not None and self.episodes.count() > 0)
+        if review and not self._mining_checked and not live["recording_error"]:
+            self._mining_checked = True
+            self.run_task("analyze", self.monitor.analyze_hard_example)
+        analyzing = "analyze" in self._jobs
+        inferred = self.inferred_label.currentData()
+        mismatch = inferred is not None and inferred != self.record_label.currentData()
+        self.inferred_label.setEnabled(review and not saving and inferred is not None)
+        if not self._jobs & {"library", "model"}:
+            self.models.setEnabled(idle)
+            self.reload.setEnabled(idle)
+        for control in (self.threshold, self.acceleration, self.rotation, self.reset):
+            control.setEnabled(idle and "model" not in self._jobs)
         self.record.setVisible(state == "idle")
+        self.session_button.setVisible(idle)
+        self.session_button.setEnabled(idle and not opening)
+        self.session_button.setText("Opening…" if opening else "End session" if self.active_session else "Start session")
         self.stop.setVisible(state == "recording")
         self.save.setVisible(state == "review")
         self.discard.setVisible(state != "idle")
-        self.record.setEnabled(state == "idle" and live["online"] and host["broker"])
+        self.record.setEnabled(idle and self.active_session is not None and live["online"] and host["broker"]
+                               and self.monitor.model is not None and "model" not in self._jobs)
         self.stop.setEnabled(state == "recording")
-        self.save.setEnabled(state == "review" and "save" not in self._jobs and not live["recording_error"] and live["recording_count"] >= 3)
-        self.discard.setEnabled(state != "idle" and "save" not in self._jobs)
-        self.session.setEnabled(state != "recording" and "save" not in self._jobs)
-        for control in (self.user, self.record_label):
-            control.setEnabled(state == "idle")
-        self.capture_status.setText("" if state == "idle" else
-                                   f"{live['recording_count']:,} samples · {'Recording' if state == 'recording' else 'Review take'}")
-        self.capture_status.setVisible(state != "idle")
+        self.save.setEnabled(review and not saving and not live["recording_error"] and mismatch)
+        self.discard.setEnabled(not idle and not saving and not analyzing)
+        self.session.setEnabled(idle and self.active_session is None and not opening)
+        self.record_label.setEnabled(idle or review and not saving)
+        if idle:
+            status = ("Record one gesture. Start still and let the controller settle before stopping."
+                      if self.monitor.model is not None else "Load a model to mine hard examples.")
+        elif analyzing:
+            status = "Waiting for the live prediction…"
+        elif review and inferred is not None:
+            status = "Mismatch · ready to save" if mismatch else "Labels match · discard this take"
+        else:
+            status = f"{live['recording_count']:,} samples · {'Review take' if review else 'Recording'}"
+        self.capture_status.setText(status)
+        self.capture_status.setVisible(bool(status))
         failure = host["error"] or live["recording_error"] or live["error"]
         if failure:
             self.error.setText(failure)
@@ -570,9 +712,12 @@ class Dashboard(QWidget):
             return
         if self.monitor.recording is not None:
             self.monitor.stop_recording()
-            result = QMessageBox.question(self, "Unsaved recording", "Save this labeled take before closing?",
-                                          QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard |
-                                          QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+            self.refresh()
+            buttons = QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel
+            if self.save.isEnabled():
+                buttons |= QMessageBox.StandardButton.Save
+            result = QMessageBox.question(self, "Unsaved recording", "Review or discard this take before closing.",
+                                          buttons, QMessageBox.StandardButton.Cancel)
             if result == QMessageBox.StandardButton.Cancel:
                 event.ignore()
                 self.refresh()
@@ -595,7 +740,10 @@ class Dashboard(QWidget):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Open the Motion Cue desktop IMU and model studio")
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.example.json"))
+    parser.add_argument("--user", help="Recording user ID. Defaults to the saved user or Windows account.")
     args = parser.parse_args(argv)
+    if args.user is not None and not args.user.strip():
+        parser.error("--user requires a nonblank recording user ID")
     try:
         config = json.loads(args.config.read_text(encoding="utf-8"))
         router = Router(config["device_id"], Keyboard())
@@ -606,7 +754,7 @@ def main(argv=None):
     app = QApplication(sys.argv[:1])
     app.setStyle("Fusion")
     app.setFont(QFont("Segoe UI", 10))
-    window = Dashboard(router, monitor)
+    window = Dashboard(router, monitor, user=args.user.strip() if args.user else None)
     worker = threading.Thread(target=run_with_broker, args=(config, listener), daemon=True)
     worker.start()
     try:

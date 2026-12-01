@@ -1,14 +1,14 @@
 #include "motioncue.h"
-#include "esp_log.h"
+#include <stdio.h>
 
 extern "C" void app_main() {
     constexpr const char* tag = "motioncue";
     motioncue::Session session;
     session.disconnect();
-    ESP_LOGI(tag, "Motion Cue ESP32-S3: disarmed");
+    printf("%s: Motion Cue ESP32-S3: disarmed\n", tag);
     if (!motioncue::imu_begin()) {
-        ESP_LOGW(tag, "IMU driver is not configured; gesture control is disabled");
+        printf("%s: IMU driver is not configured; gesture control is disabled\n", tag);
         return;
     }
-    ESP_LOGW(tag, "Acquisition and MQTT transport are not integrated; staying disarmed");
+    printf("%s: Acquisition and MQTT transport are not integrated; staying disarmed\n", tag);
 }

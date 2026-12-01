@@ -54,11 +54,11 @@ class Listener:
                             or msg.get("device_id") != self.router.device_id
                             or not isinstance(msg.get("lease"), str)):
                         return
-                    issued = self.router.leases.pop(msg["lease"], None)
+                    issued = self.router.request_leases.pop(msg["lease"], None)
                     if issued is None or self.router.clock() - issued > 1.2:
                         return
                     if msg.get("action") == "mode":
-                        self.router.command(msg["value"])
+                        self.router.command(msg["value"], command_id=msg["lease"])
                     elif msg.get("action") == "mappings":
                         self.router.remap(msg["value"])
                 return
@@ -83,9 +83,9 @@ class Listener:
                     import uuid
                     with self.router.lock:
                         lease = uuid.uuid4().hex
-                        self.router.leases[lease] = self.router.clock()
-                        state = dict(v=1, device_id=self.router.device_id, lease=lease,
-                                     state=self.router.snapshot())
+                        snapshot = self.router.snapshot()
+                        self.router.request_leases[lease] = self.router.clock()
+                        state = dict(v=1, device_id=self.router.device_id, lease=lease, state=snapshot)
                     self.client.publish(self.topic + "host-state", json.dumps(state), qos=0, retain=False)
         except Exception as exc:
             self.close()

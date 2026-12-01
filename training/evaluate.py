@@ -6,10 +6,9 @@ import pickle
 from tempfile import TemporaryDirectory
 from sklearn.metrics import classification_report, confusion_matrix
 from .features import extract
-from .preprocess import read_event_sources
+from .preprocess import check_unique_events, read_event_sources
 from .report import predict_labels, save_confusion_matrix
-from .session_paths import check_session_spelling, session_key
-from .train import split_events
+from .train import held_out_misses, holdout_fingerprint, split_events
 
 
 def main():
@@ -33,21 +32,19 @@ def main():
         sources.append(dict(path=str(path.resolve()), sha256=sha256(raw).hexdigest(),
                             has_missed_annotations="missed_annotations" in doc))
     splits = artifact["splits"]
-    known_sessions = set().union(*splits.values())
-    miss_sessions = {session_key(miss) for miss in misses}
-    check_session_spelling(known_sessions | miss_sessions)
-    if unknown := miss_sessions - known_sessions:
-        raise ValueError(f"Missed annotations from unassigned sessions: {', '.join(sorted(unknown))}")
-    rows = split_events(events, splits)[args.split]
-    selected = set(splits[args.split])
-    misses = [miss for miss in misses if session_key(miss) in selected]
-    if any(miss.get("augmented", False) for miss in misses):
-        raise ValueError(f"Augmented recordings cannot enter the {args.split} split")
+    check_unique_events(events)
+    rows = split_events(events, splits, coverage=())[args.split]
+    misses = held_out_misses(misses, splits)[args.split]
+    expected = artifact.get("holdout_fingerprints", {}).get(args.split)
+    if expected is not None and holdout_fingerprint(rows, misses) != expected:
+        raise ValueError(f"Held-out {args.split} data changed since model training")
     synthetic = artifact["synthetic"] or any(e.get("synthetic", False) for e in (*rows, *misses))
-    prediction = predict_labels(artifact["model"], [extract(e["samples"]) for e in rows], artifact["threshold"])
+    prediction = (predict_labels(artifact["model"], [extract(e["samples"]) for e in rows], artifact["threshold"])
+                  if rows else [])
     truth = [e["label"] for e in rows]
     metrics = dict(split=args.split, synthetic=synthetic,
                    model_sha256=sha256(model_bytes).hexdigest(), event_sources=sources,
+                   holdout_verified=expected is not None, missing_detected_labels=sorted(set(range(4)) - set(truth)),
                    segmentation=dict(complete=all(source["has_missed_annotations"] for source in sources),
                                      missed_annotation_count=len(misses), missed_annotations=misses),
                    report=classification_report(truth, prediction, labels=list(range(4)), output_dict=True, zero_division=0),

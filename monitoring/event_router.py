@@ -20,8 +20,10 @@ class Router:
     def reset(self):
         self.session = uuid.uuid4().hex
         self.leases = {}
+        self.request_leases = {}
         self.armed = self.online = False
         self.pending = None
+        self.mode_ack = None
         self.last_seen = 0
         self.sequence = -1
 
@@ -31,30 +33,39 @@ class Router:
             self.error = error
             self.reset()
 
+    def expire(self, now):
+        if self.online and now - self.last_seen > 1.5:
+            self.reset()
+
     def pulse(self):
         with self.lock:
             now = self.clock()
-            if self.online and now - self.last_seen > 1.5:
-                self.reset()
+            self.expire(now)
             self.leases = {k: t for k, t in self.leases.items() if now-t <= 1.2}
+            self.request_leases = {k: t for k, t in self.request_leases.items() if now-t <= 1.2}
             lease = uuid.uuid4().hex
             self.leases[lease] = now
             return dict(v=1, device_id=self.device_id, session=self.session,
                         lease=lease, command=self.pending)
 
-    def command(self, armed):
+    def command(self, armed, command_id=None):
         if type(armed) is not bool:
             raise ValueError("armed must be boolean")
         with self.lock:
+            self.expire(self.clock())
             if not self.online:
                 raise ValueError("Device is offline")
-            self.pending = dict(id=uuid.uuid4().hex, armed=armed)
+            self.pending = dict(id=command_id or uuid.uuid4().hex, armed=armed)
             return self.pending
 
-    def remap(self, mappings):
-        if (not isinstance(mappings, dict) or set(mappings) != set(self.mappings)
+    @staticmethod
+    def validate_mappings(mappings):
+        if (not isinstance(mappings, dict) or set(mappings) != {"swipe_left", "swipe_right"}
                 or any(v not in KEYS for v in mappings.values())):
             raise ValueError("Supply both swipes with allowed presentation keys")
+
+    def remap(self, mappings):
+        self.validate_mappings(mappings)
         with self.lock:
             self.mappings = mappings.copy()
 
@@ -72,6 +83,7 @@ class Router:
                 self.reset()
                 return "handshake"
             now = self.clock()
+            self.expire(now)
             if not isinstance(msg.get("lease"), str) or not isinstance(msg.get("session"), str):
                 return "invalid"
             issued = self.leases.get(msg.get("lease"))
@@ -101,6 +113,7 @@ class Router:
                 self.armed = msg["armed"]
                 if self.pending and msg.get("command_id") == self.pending["id"]:
                     if self.armed == self.pending["armed"]:
+                        self.mode_ack = self.pending["id"]
                         self.pending = None
                 return "status"
             gesture = msg["gesture"]
@@ -126,6 +139,7 @@ class Router:
 
     def snapshot(self):
         with self.lock:
+            self.expire(self.clock())
             return dict(broker=self.broker, error=self.error, online=self.online, armed=self.armed,
-                        pending=self.pending, mappings=self.mappings.copy(),
+                        pending=self.pending, mode_ack=self.mode_ack, mappings=self.mappings.copy(),
                         history=list(self.history), keyboard_enabled=self.keyboard.enabled)

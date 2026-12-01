@@ -1,11 +1,12 @@
 let token;
+let requestError = '';
 const el = id => document.getElementById(id);
 function render(state) {
   el('connection').textContent = state.error ? 'MQTT stopped' : state.online ? 'Controller connected' : state.broker ? 'Broker connected · waiting for controller' : 'Broker offline';
-  el('error').textContent = state.error || '';
+  el('error').textContent = requestError || state.mode_error || state.error || '';
   el('mode').textContent = state.online ? (state.armed ? 'Armed' : 'Disarmed') : 'Offline · disarmed';
   el('output').textContent = state.keyboard_enabled ? 'Keyboard output enabled' : 'Dry run · no keys will be sent';
-  el('pending').textContent = state.pending ? 'Waiting for device acknowledgement…' : '';
+  el('pending').textContent = state.pending ? `${state.pending.armed ? 'Arm' : 'Disarm'} awaiting device confirmation…` : '';
   el('arm').disabled = el('disarm').disabled = !token || !state.online;
   el('save').disabled = !token;
   el('empty').hidden = state.history.length > 0;
@@ -25,8 +26,10 @@ async function post(path, body) {
     const data = await response.json();
     if (requestToken !== token) return;
     if (!response.ok) throw new Error(data.error);
-    el('error').textContent = ''; render(data);
-  } catch (error) { if (requestToken === token) el('error').textContent = error.message; }
+    requestError = ''; render(data);
+  } catch (error) {
+    if (requestToken === token) el('error').textContent = requestError = error.message;
+  }
 }
 async function start() {
   const state = await (await fetch('/api/state')).json();
@@ -43,6 +46,7 @@ async function start() {
   };
   stream.onerror = () => {
     token = undefined;
+    requestError = '';
     el('error').textContent = 'Host connection lost. Reconnecting…';
     el('arm').disabled = el('disarm').disabled = el('save').disabled = true;
     el('mode').textContent = 'Host offline';

@@ -2,11 +2,11 @@
 
 Install training/requirements.txt. Run modules from the repository root.
 
-The native dashboard (`python monitoring/dashboard.py`) can also collect labeled
-takes from live telemetry. Enter the user, choose a gesture, and record. After
-Stop, enter or edit the session name and click Save take. The dashboard writes
-continuous JSON under `data/<session>/raw/` with a label boundary covering that take. Review boundaries before
-preprocessing. All takes sharing a user/session belong in the same split.
+Use the terminal collector for baseline recordings and add label boundaries
+before preprocessing. All takes sharing a user/session belong in the same split.
+Use [dashboard hard example mining](../monitoring/README.md#hard-example-mining)
+to capture and review mismatches against a loaded model. Pass `--user` when
+launching the dashboard to set the recording user.
 
 Export settings follow the [emlearn tree documentation](https://emlearn.readthedocs.io/en/latest/tree_based_models.html).
 
@@ -58,7 +58,9 @@ Preprocessing a session folder reads its `raw/*.json` files and writes
 with its file and timestamp. Capture
 records continuous calibrated six-channel samples. Add `boundaries` entries
 `{"start":1.0,"end":1.4,"label":3}` in acquisition seconds before preprocessing.
-Unannotated segments become class 0 (other). Review segment boundaries and
+Give each gesture its own annotation. Preprocessing flags an annotation that
+matches multiple detected windows. Unannotated segments become class 0 (other).
+Review segment boundaries and
 missed gestures; automatic segmentation is not a substitute for annotations.
 
 The split JSON assigns complete sessions, e.g.
@@ -69,7 +71,9 @@ Mark externally augmented recordings or events with `"augmented": true`.
 Training and evaluation reject marked events assigned to validation or test.
 Tune rejection threshold on validation only.
 Run untouched test evaluation once the model and threshold are fixed.
-Evaluation reports segmentation misses separately from classification scores.
+Evaluation reports segmentation misses separately from classification scores,
+including classes with zero detected windows. Provide each event source once.
+Explicit hard-example replay is the way to repeat selected training examples.
 Reprocess older event lists to get complete miss counts. The report records
 SHA-256 hashes for the model and event files. Choose a new output folder or
 pass `--overwrite` when repeating an evaluation.
@@ -132,6 +136,17 @@ final test evaluation.
 
 ## Hard examples and warm start
 
+The dashboard saves reviewed mismatches directly as segmented windows. Add the
+mining session's `user/session` to the `train` list, pass your ordinary processed
+sessions as `@sessions`, and pass the mining folder through `--hard-examples`.
+The mining folder already contains model-ready windows and needs no preprocessing.
+Repeat `--hard-examples` to include additional dashboard folders or CLI batches.
+
+```powershell
+python -m training.train @sessions data/splits.json --warm-start models/baseline --hard-examples data/partner1-mining/processed/hard_examples --output models/refined
+```
+
+The offline miner can also find hard examples in previously collected sessions.
 These commands refine the local gesture Random Forest. Mine reviewed, labeled
 training sessions for wrong predictions or confidence below `--min-confidence`
 (default 0.75). Predictions include the model's rejection threshold. Validation
@@ -169,7 +184,11 @@ forests from scratch. Warm start requires
 matching feature/class schemas and configuration parameters other than tree
 count. Config `n_estimators` only
 controls fresh training. Existing split assignments must stay fixed, though new
-training sessions may be added. Synthetic ancestry stays marked and requires
+training sessions may be added. Warm start verifies the saved fingerprints of
+validation and test windows and missed annotations. Train a fresh baseline if
+the parent predates holdout fingerprints or the held-out data has been corrected.
+Evaluation can report older artifacts with their holdouts marked unverified.
+Synthetic ancestry stays marked and requires
 `--allow-synthetic` throughout. Use a new output model path to keep the baseline.
 
 Add `--tune-new-sample-weight` to the warm-start command to try weights of

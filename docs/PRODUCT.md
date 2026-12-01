@@ -17,7 +17,7 @@ sessions and test gesture models on a Windows laptop.
 ## Product Purpose
 
 Make it possible to inspect live IMU movement, test trained gesture models,
-collect labeled recordings, adjust inference thresholds, and diagnose device
+collect reviewed hard examples, adjust inference thresholds, and diagnose device
 health. The controller's presentation gestures are left swipe, right swipe,
 and twist, with an other/unknown movement class. Twist controls armed mode;
 accepted swipes navigate presentations through mapped Windows keys.

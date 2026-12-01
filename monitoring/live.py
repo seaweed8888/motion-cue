@@ -1,5 +1,6 @@
 """Live telemetry, local inference and labeled recording. Never emits keyboard input."""
 from collections import deque
+from hashlib import sha256
 import json
 import math
 from pathlib import Path
@@ -16,6 +17,42 @@ from training.telemetry import count_gaps, parse_telemetry
 
 ROOT = Path(__file__).resolve().parents[1]
 LABELS = {"0": "other", "1": "swipe_left", "2": "swipe_right", "3": "twist"}
+
+
+class ModelApprovalRequired(ValueError):
+    def __init__(self, digest):
+        super().__init__("Model contents need approval")
+        self.digest = digest
+
+
+def gesture_scores(model, window):
+    scores = np.asarray(model.predict_proba([extract(window)])[0])
+    if (scores.shape != (4,) or not np.isfinite(scores).all()
+            or np.any(scores < 0) or np.any(scores > 1)):
+        raise ValueError("Model returned invalid class scores")
+    return scores
+
+
+def saved_episodes(user, session):
+    directory = ROOT / "data" / session_name(session)
+    paths = [*directory.glob("raw/*.json"),
+             *directory.glob("processed/hard_examples/hard-example-*.json")]
+    episodes = []
+    for path in paths:
+        try:
+            stat = path.stat()
+            saved_at = getattr(stat, "st_birthtime_ns", stat.st_mtime_ns)
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(doc, list):
+                doc, = doc
+            if doc.get("user_id") != user or doc.get("session_id") != session:
+                continue
+            boundaries = doc.get("boundaries", [])
+            label = doc.get("label", boundaries[0].get("label") if boundaries else None)
+            episodes.append((saved_at, path.name, (path, label, doc.get("hard_example", {}).get("prediction"))))
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+    return [episode for _, _, episode in sorted(episodes)]
 
 
 class LiveMonitor:
@@ -55,17 +92,18 @@ class LiveMonitor:
             self.threshold, self.acceleration_onset, self.rotation_onset = threshold, acceleration, rotation
             self.segmenter = Segmenter(acceleration, rotation)
             self._generation += 1
-            self._pending = None
+            self._drop_pending()
             self.prediction, self.confidence = "Idle", None
 
     @staticmethod
-    def read_model(path, model_dir=ROOT / "models"):
+    def read_model(path, model_dir=ROOT / "models", *, approved_digest=None):
         path, model_dir = Path(path).resolve(), Path(model_dir).resolve()
         if not path.is_relative_to(model_dir) or path.suffix != ".pkl":
             raise ValueError("Choose a local .pkl model from the models folder")
-        # Pickles are executable; only the project's trusted training artifacts belong here.
-        with path.open("rb") as stream:
-            artifact = pickle.load(stream)
+        payload = path.read_bytes()
+        if approved_digest is not None and (digest := sha256(payload).hexdigest()) != approved_digest:
+            raise ModelApprovalRequired(digest)
+        artifact = pickle.loads(payload)
         model = artifact["model"]
         if (artifact["feature_version"] != FEATURE_VERSION or model.n_features_in_ != FEATURE_COUNT
                 or list(model.classes_) != [0, 1, 2, 3]):
@@ -94,7 +132,7 @@ class LiveMonitor:
         with self.lock:
             self.model = self.model_path = None
             self._generation += 1
-            self._pending = None
+            self._drop_pending()
             self.prediction, self.confidence = "Idle", None
             self.history.clear()
             self._inference_error = ""
@@ -107,7 +145,7 @@ class LiveMonitor:
             self._motion_t = self._gravity = self._quiet_since = None
             self._velocity[:] = self._position[:] = 0
             self._generation += 1
-            self._pending = None
+            self._drop_pending()
             self.prediction, self.confidence = "Idle", None
             if self.recording and self.recording["state"] == "recording":
                 self.recording["error"] = "Connection lost during recording; discard and record again."
@@ -138,13 +176,16 @@ class LiveMonitor:
                 self.error = ""
                 if gap_count:
                     return
-                if self.recording and self.recording["state"] == "recording":
-                    record = self.recording
-                    record["metadata"] = metadata
+                record = self.recording
+                if record and record["state"] == "recording":
+                    if record["sample_count"] == 0:
+                        record["first_t"] = float(batch[0, 0])
                     record["synthetic"] |= bool(doc.get("synthetic", False))
-                    record["samples"].extend(batch.tolist())
-                    if self.clock()-record["started"] >= 300 or len(record["samples"]) >= 300000:
+                    record["sample_count"] += len(batch)
+                    if self.clock()-record["started"] >= 300 or record["sample_count"] >= 300000:
                         record["state"] = "review"
+                else:
+                    record = None
                 for row in batch:
                     self._move(row)
                     window = self.segmenter.push(row)
@@ -152,7 +193,13 @@ class LiveMonitor:
                         # Keep only the newest waiting window; inference must never queue telemetry.
                         if self._pending is not None:
                             self.inference_skips += 1
-                        self._pending = (window, self.model, self._generation, self.clock())
+                            self._drop_pending()
+                        observation = None
+                        if (record is not None and record["generation"] == self._generation
+                                and self.segmenter.started >= record["first_t"] and len(record["windows"]) < 2):
+                            observation = dict(window=window, ready=threading.Event())
+                            record["windows"].append(observation)
+                        self._pending = (window, self.model, self._generation, self.clock(), observation)
                         if not self._predicting:
                             self._predicting = True
                             threading.Thread(target=self._infer_pending, daemon=True).start()
@@ -161,6 +208,11 @@ class LiveMonitor:
                 self.error = str(exc)
                 self.disconnected()
 
+    def _drop_pending(self):
+        if self._pending is not None and self._pending[-1] is not None:
+            self._pending[-1]["ready"].set()
+        self._pending = None
+
     def _infer_pending(self):
         while True:
             with self.lock:
@@ -168,29 +220,35 @@ class LiveMonitor:
                 if pending is None:
                     self._predicting = False
                     return
-            window, model, generation, received_at = pending
+            window, model, generation, received_at, observation = pending
             failure = ""
             try:
-                scores = np.asarray(model.predict_proba([extract(window)])[0])
-                if (scores.shape != (4,) or not np.isfinite(scores).all()
-                        or np.any(scores < 0) or np.any(scores > 1)):
-                    raise ValueError("Model returned invalid class scores")
+                scores = gesture_scores(model, window)
                 winner = int(scores.argmax())
             except Exception as exc:
                 failure = f"Inference failed: {exc}. Check or reload the model."
             with self.lock:
-                if generation != self._generation or self.clock()-received_at >= 2:
-                    continue
-                self._inference_error = failure
-                if failure:
-                    self.prediction, self.confidence = "Idle", None
-                    continue
-                self.confidence = float(scores[winner])
-                label = winner if self.confidence >= self.threshold else 0
-                self.prediction = LABELS[str(label)].replace("_", " ").capitalize()
-                self.predicted_at = received_at
-                self.history.appendleft(dict(gesture=self.prediction, confidence=self.confidence,
-                                             time=time.strftime("%H:%M:%S")))
+                try:
+                    if generation != self._generation or self.clock()-received_at >= 2:
+                        continue
+                    self._inference_error = failure
+                    if failure:
+                        self.prediction, self.confidence = "Idle", None
+                        if observation is not None:
+                            observation["error"] = failure
+                        continue
+                    self.confidence = float(scores[winner])
+                    label = winner if self.confidence >= self.threshold else 0
+                    self.prediction = LABELS[str(label)].replace("_", " ").capitalize()
+                    self.predicted_at = received_at
+                    self.history.appendleft(dict(gesture=self.prediction, confidence=self.confidence,
+                                                 time=time.strftime("%H:%M:%S")))
+                    if observation is not None:
+                        observation.update(prediction=label, raw_prediction=winner, confidence=self.confidence,
+                                           probabilities=scores.tolist())
+                finally:
+                    if observation is not None:
+                        observation["ready"].set()
 
     def _move(self, row):
         t = float(row[0])
@@ -248,9 +306,12 @@ class LiveMonitor:
                 raise ValueError("Enter a user and gesture label")
             if not self.connected or self.last_seen is None or self.clock()-self.last_seen > 1.5:
                 raise ValueError("Connect a device publishing live telemetry first")
-            self.recording = dict(state="recording", user_id=user.strip(), session_id=session.strip(),
-                                  label=int(label), samples=[], metadata=None, error="", synthetic=False,
-                                  started=self.clock())
+            if self.model is None:
+                raise ValueError("Load a model before mining hard examples")
+            self.recording = dict(state="recording", user_id=user.strip(), session_id=session_name(session),
+                                  sample_count=0, windows=[], error="", synthetic=self.synthetic_model,
+                                  started=self.clock(), generation=self._generation,
+                                  threshold=self.threshold, source_model=str(self.model_path))
 
     def stop_recording(self):
         with self.lock:
@@ -261,22 +322,54 @@ class LiveMonitor:
         with self.lock:
             self.recording = None
 
-    def save_recording(self, directory=None, *, session=None):
+    def analyze_hard_example(self):
         with self.lock:
             record = self.recording
             if not record or record["state"] != "review":
-                raise ValueError("Stop the recording before saving")
-            if record["error"] or len(record["samples"]) < 3:
-                raise ValueError(record["error"] or "Recording contains no complete telemetry batch")
-            identifier = uuid.uuid4().hex
-            samples = record["samples"]
+                raise ValueError("Stop the mining take before reviewing it")
+            if record["error"]:
+                raise ValueError(record["error"])
+            windows = record["windows"]
+            if not windows:
+                raise ValueError("No complete gesture detected live. Start still and wait for the controller to settle.")
+            if len(windows) != 1:
+                raise ValueError("More than one gesture detected. Record one gesture per mining take.")
+            review = windows[0]
+        if not review["ready"].wait(2.5) or "prediction" not in review:
+            raise ValueError(review.get("error", "No live prediction was available for this gesture. Record it again."))
+        with self.lock:
+            if self.recording is not record:
+                raise ValueError("Mining take was discarded")
+            record["review"] = review
+        return review["prediction"]
+
+    def save_hard_example(self, directory=None, *, session=None, actual_label, inferred_label):
+        with self.lock:
+            record = self.recording
+            if not record or record["state"] != "review":
+                raise ValueError("Stop the mining take before saving")
+            if record["error"]:
+                raise ValueError(record["error"])
+            if "review" not in record:
+                raise ValueError("Review a detected gesture before saving")
+            if str(actual_label) not in LABELS or str(inferred_label) not in LABELS:
+                raise ValueError("Select the actual and inferred labels")
+            actual_label, inferred_label = int(actual_label), int(inferred_label)
+            if actual_label == inferred_label:
+                raise ValueError("Only mismatches are saved in mining mode")
             name = session_name(session if session is not None else record["session_id"])
-            doc = dict(record["metadata"], user_id=record["user_id"], session_id=name,
-                       recording_id=identifier, samples=samples, synthetic=record["synthetic"],
-                       boundaries=[dict(start=samples[0][0], end=samples[-1][0], label=record["label"])])
-        directory = Path(directory) if directory is not None else ROOT / "data" / name / "raw"
-        directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"recording-{identifier}.json"
+            identifier = uuid.uuid4().hex
+            review = record["review"]
+            doc = [dict(user_id=record["user_id"], session_id=name, recording_id=identifier,
+                        samples=review["window"].tolist(), label=actual_label,
+                        synthetic=record["synthetic"],
+                        hard_example=dict(reasons=["misclassified"], prediction=inferred_label,
+                                          model_prediction=review["prediction"], raw_prediction=review["raw_prediction"],
+                                          confidence=review["confidence"], probabilities=review["probabilities"],
+                                          threshold=record["threshold"], source_model=record["source_model"]))]
+        directory = Path(directory) if directory is not None else ROOT / "data" / name / "processed" / "hard_examples"
+        path = directory / f"hard-example-{identifier}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".json.partial")
         try:
             with temporary.open("x", encoding="utf-8") as stream:
@@ -304,5 +397,5 @@ class LiveMonitor:
                         error=self.error or self._inference_error, prediction=self.prediction if online and self.clock()-self.predicted_at < 2 else "Idle",
                         confidence=self.confidence, history=list(self.history),
                         recording_state=record["state"] if record else "idle",
-                        recording_count=len(record["samples"]) if record else 0,
+                        recording_count=record["sample_count"] if record else 0,
                         recording_error=record["error"] if record else "")

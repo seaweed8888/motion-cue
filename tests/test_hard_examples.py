@@ -13,8 +13,9 @@ from training import export_model, mine_hard_examples, train
 def dataset(tmp_path, monkeypatch):
     window = json.loads(Path("tests/fixtures/window.json").read_text())
     splits = {name: [f"one/{name}"] for name in ("train", "validation", "test")}
-    events = [dict(user_id="one", session_id=name, recording_id=name,
-                   label=label, samples=window, synthetic=True)
+    test_window = [[row[0], row[1] + 10, *row[2:]] for row in window]
+    events = [dict(user_id="one", session_id=name, recording_id=f"{name}-{label}",
+                   label=label, samples=test_window if name == "test" else window, synthetic=True)
               for name in splits for label in range(4)]
     events_path, splits_path = tmp_path / "events.json", tmp_path / "splits.json"
     events_path.write_text(json.dumps(events))
@@ -84,10 +85,15 @@ def test_validation_tunes_new_session_weights_and_augmentation_strength(dataset,
     events_path, splits_path, model_path = dataset
     parent_bytes = model_path.read_bytes()
     events = json.loads(events_path.read_text())
-    new = [dict(event, session_id="new", recording_id="new") for event in events[:4]]
-    for event in events:
-        if event["session_id"] == "test":
-            event["samples"] = []  # Test samples must be untouched during fitting and selection.
+    new = [dict(event, session_id="new", recording_id=f"new-{event['label']}") for event in events[:4]]
+    test_window = next(event["samples"] for event in events if event["session_id"] == "test")
+    extract = train.extract
+
+    def training_extract(window):
+        assert window != test_window
+        return extract(window)
+
+    monkeypatch.setattr(train, "extract", training_extract)
     events_path.write_text(json.dumps(events + new))
     splits = json.loads(splits_path.read_text())
     splits["train"].append("one/new")
@@ -203,6 +209,13 @@ def test_warm_start_guards(dataset, tmp_path, monkeypatch):
     events_path.write_text(json.dumps(events))
     monkeypatch.setattr(sys, "argv", ["train", str(events_path), str(splits_path),
         "--warm-start", str(model_path), "--output", str(tmp_path / "bad.pkl")])
+    with pytest.raises(ValueError, match="Held-out validation or test data changed"):
+        train.main()
+    synthetic_parent = pickle.loads(model_path.read_bytes())
+    synthetic_parent["holdout_fingerprints"] = {
+        name: train.holdout_fingerprint(rows, []) for name, rows in train.split_events(events, splits).items()
+        if name in ("validation", "test")}
+    model_path.write_bytes(pickle.dumps(synthetic_parent))
     with pytest.raises(ValueError, match="Synthetic models"):
         train.main()
     for confidence in (-.1, 1.1, float("nan")):

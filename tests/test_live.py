@@ -3,6 +3,7 @@ from pathlib import Path
 import pickle
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -10,7 +11,7 @@ from sklearn.ensemble import RandomForestClassifier
 from monitoring.live import LABELS, LiveMonitor
 from training.telemetry import UNITS
 from training.features import extract
-from training.preprocess import load_recording, segment
+from training.preprocess import load_events, segment
 
 
 def telemetry(samples=None, **changes):
@@ -117,18 +118,20 @@ def test_retained_duplicate_and_recording_errors(monitor):
     live.receive(telemetry(), retained=True)
     assert live.snapshot()["invalid"] == 1
     live.receive(telemetry())
+    live.model = SimpleNamespace()
     live.start_recording("one", "day1", 2)
     live.receive(telemetry())
     assert live.snapshot()["recording_error"]
     assert live.snapshot()["recording_state"] == "review"
     with pytest.raises(ValueError):
-        live.save_recording()
+        live.save_hard_example(actual_label=2, inferred_label=0)
 
 
 @pytest.mark.parametrize("failure", ["restart", "gap", "disconnect", "timeout"])
 def test_interrupted_recordings_cannot_save(monitor, tmp_path, failure):
     live, now = monitor
     live.receive(telemetry())
+    live.model = SimpleNamespace()
     live.start_recording("one", "day1", 1)
     live.receive(telemetry([[t, 0, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)]))
     if failure == "restart":
@@ -141,24 +144,41 @@ def test_interrupted_recordings_cannot_save(monitor, tmp_path, failure):
         now[0] += 2
         live.snapshot()
     with pytest.raises(ValueError):
-        live.save_recording(tmp_path)
+        live.save_hard_example(tmp_path, actual_label=1, inferred_label=0)
     assert list(tmp_path.iterdir()) == []
 
 
-def test_labeled_capture_is_training_compatible(monitor, tmp_path):
-    live, now = monitor
-    live.receive(telemetry())
+@pytest.fixture
+def reviewed_take(monitor, tmp_path):
+    live, _ = monitor
+    samples = json.loads(Path("data/sample/continuous.json").read_text())["samples"]
+    observations = []
+
+    def predict(features):
+        observations.append(features)
+        return [[0., 0., 1., 0.]]
+
+    live.install_model((tmp_path / "source.pkl", dict(model=SimpleNamespace(predict_proba=predict)), .75))
+    live.receive(telemetry(samples[:3]))
     live.start_recording("one", "day1", 3)
-    samples = [[t, 0, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)]
-    live.receive(telemetry(samples, synthetic=True))
+    for start in range(3, len(samples), 10):
+        if len(batch := samples[start:start + 10]) >= 3:
+            live.receive(telemetry(batch, synthetic=True))
     with pytest.raises(ValueError, match="Stop"):
-        live.save_recording(tmp_path)
+        live.save_hard_example(tmp_path, actual_label=3, inferred_label=2)
     live.stop_recording()
-    path = live.save_recording(tmp_path)
-    doc = load_recording(path)
-    assert doc["samples"] == np.asarray(samples, dtype=np.float32).tolist()
+    assert live.analyze_hard_example() == 2
+    assert len(observations) == 1
+    return live, list(segment(samples))[0]
+
+
+def test_mined_capture_is_training_compatible(reviewed_take, tmp_path):
+    live, expected = reviewed_take
+    path = live.save_hard_example(tmp_path, actual_label=3, inferred_label=2)
+    doc, = load_events([path])
+    assert doc["samples"] == expected.tolist()
     assert doc["synthetic"] and doc["user_id"] == "one" and doc["session_id"] == "day1"
-    assert doc["boundaries"][0]["label"] == 3
+    assert doc["label"] == 3 and doc["hard_example"]["model_prediction"] == 2
     assert live.snapshot()["recording_state"] == "idle"
 
 
@@ -203,6 +223,36 @@ def test_streaming_segmenter_matches_offline():
     np.testing.assert_array_equal(actual[0], expected[0])
 
 
+def test_mining_requires_a_model_and_a_complete_window(monitor, tmp_path):
+    live, _ = monitor
+    live.receive(telemetry())
+    with pytest.raises(ValueError, match="Load a model"):
+        live.start_recording("one", "day1", 1)
+    live.install_model((tmp_path / "source.pkl", {"model": SimpleNamespace()}, .75))
+    live.start_recording("one", "day1", 1)
+    live.receive(telemetry([[t, 0, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)]))
+    live.stop_recording()
+    with pytest.raises(ValueError, match="No complete gesture detected"):
+        live.analyze_hard_example()
+    with pytest.raises(ValueError, match="Review a detected gesture"):
+        live.save_hard_example(tmp_path, actual_label=1, inferred_label=0)
+    assert not list(tmp_path.glob("*.json"))
+
+
+def test_mining_respects_the_live_segmenter_cooldown(monitor):
+    live, _ = monitor
+    live.model = SimpleNamespace(predict_proba=lambda _: [[0., 0., 1., 0.]])
+    samples = [[i / 100, 0, 0, 9.81, 0, 2. if 40 <= i < 54 or 98 <= i < 111 else 0., 0]
+               for i in range(155)]
+    assert len(list(segment(samples[84:]))) == 1
+    live.receive(telemetry(samples[:84]))
+    live.start_recording("one", "day1", 1)
+    live.receive(telemetry(samples[84:]))
+    live.stop_recording()
+    with pytest.raises(ValueError, match="No complete gesture detected live"):
+        live.analyze_hard_example()
+
+
 @pytest.mark.parametrize("problem", ["version", "features", "classes", "threshold"])
 def test_incompatible_models_are_rejected(monitor, tmp_path, problem):
     live, now = monitor
@@ -221,6 +271,7 @@ def test_incompatible_models_are_rejected(monitor, tmp_path, problem):
 def test_recording_limit_and_discard(monitor):
     live, now = monitor
     live.receive(telemetry())
+    live.model = SimpleNamespace()
     live.start_recording("one", "day1", 1)
     live.recording["started"] = now[0]-301
     live.receive(telemetry([[t, 0, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)]))
@@ -230,26 +281,20 @@ def test_recording_limit_and_discard(monitor):
     assert live.snapshot()["recording_state"] == "idle"
 
 
-def test_failed_save_keeps_recording(monitor, tmp_path):
-    live, now = monitor
-    live.receive(telemetry())
-    live.start_recording("one", "day1", 0)
-    live.receive(telemetry([[t, 0, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)]))
-    live.stop_recording()
+def test_failed_save_keeps_recording(reviewed_take, tmp_path):
+    live, _ = reviewed_take
+    recording = live.recording
     blocked = tmp_path/"not-a-directory"
     blocked.write_text("existing data")
     with pytest.raises(OSError):
-        live.save_recording(blocked)
-    assert live.snapshot()["recording_count"] == 3
+        live.save_hard_example(blocked, actual_label=3, inferred_label=2)
+    assert live.recording is recording
     assert blocked.read_text() == "existing data"
 
 
-def test_saving_does_not_hold_the_telemetry_lock(monitor, tmp_path, monkeypatch):
-    live, now = monitor
-    live.receive(telemetry())
-    live.start_recording("one", "day1", 0)
-    live.receive(telemetry([[t, 0, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)]))
-    live.stop_recording()
+def test_saving_does_not_hold_the_telemetry_lock(reviewed_take, tmp_path, monkeypatch):
+    live, expected = reviewed_take
+    total, last = live.total, live.last_t
     started, release = threading.Event(), threading.Event()
     dump = json.dump
     outcomes = []
@@ -260,27 +305,25 @@ def test_saving_does_not_hold_the_telemetry_lock(monitor, tmp_path, monkeypatch)
         return dump(*args, **kwargs)
 
     monkeypatch.setattr("monitoring.live.json.dump", slow_dump)
-    worker = threading.Thread(target=lambda: outcomes.append(live.save_recording(tmp_path)))
+    worker = threading.Thread(target=lambda: outcomes.append(live.save_hard_example(
+        tmp_path, actual_label=3, inferred_label=2)))
     worker.start()
     try:
         assert started.wait(2)
-        live.receive(telemetry([[t, 0, 0, 9.81, 0, 0, 0] for t in (.06, .07, .08)]))
-        assert live.snapshot()["total"] == 9
+        live.receive(telemetry([[last + i / 100, 0, 0, 9.81, 0, 0, 0] for i in (1, 2, 3)]))
+        assert live.snapshot()["total"] == total + 3
         assert list(tmp_path.glob("*.json")) == []
     finally:
         release.set()
         worker.join(3)
     assert not worker.is_alive() and len(outcomes) == 1
-    assert len(json.loads(outcomes[0].read_text())["samples"]) == 3
+    assert json.loads(outcomes[0].read_text())[0]["samples"] == expected.tolist()
     assert not list(tmp_path.glob("*.partial"))
 
 
-def test_partial_save_is_cleaned_and_take_is_preserved(monitor, tmp_path, monkeypatch):
-    live, now = monitor
-    live.receive(telemetry())
-    live.start_recording("one", "day1", 0)
-    live.receive(telemetry([[t, 0, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)]))
-    live.stop_recording()
+def test_partial_save_is_cleaned_and_take_is_preserved(reviewed_take, tmp_path, monkeypatch):
+    live, _ = reviewed_take
+    recording = live.recording
 
     def fail(doc, stream):
         stream.write('{"partial":')
@@ -288,9 +331,9 @@ def test_partial_save_is_cleaned_and_take_is_preserved(monitor, tmp_path, monkey
 
     monkeypatch.setattr("monitoring.live.json.dump", fail)
     with pytest.raises(OSError, match="disk full"):
-        live.save_recording(tmp_path)
+        live.save_hard_example(tmp_path, actual_label=3, inferred_label=2)
     assert list(tmp_path.iterdir()) == []
-    assert live.snapshot()["recording_count"] == 3
+    assert live.recording is recording
 
 
 def test_disconnected_device_cannot_start_recording(monitor):
@@ -348,17 +391,19 @@ def test_slow_inference_never_blocks_telemetry_or_replays_stale_results(monitor,
 def test_failed_inference_does_not_interrupt_valid_recording(monitor, monkeypatch):
     live, now = monitor
     live.receive(telemetry())
-    live.start_recording("one", "day1", 1)
 
     class BrokenModel:
         def predict_proba(self, features):
             raise RuntimeError("broken model")
 
     class Windows:
+        started = .04
+
         def push(self, row):
-            return row
+            return row if row[0] > .045 else None
 
     live.model, live.segmenter = BrokenModel(), Windows()
+    live.start_recording("one", "day1", 1)
     monkeypatch.setattr("monitoring.live.extract", lambda row: row)
     live.receive(telemetry([[t, 0, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)]))
     deadline = time.monotonic()+3

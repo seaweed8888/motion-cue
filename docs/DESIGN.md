@@ -29,8 +29,9 @@ a short fading orange trail while moving. The trail
 clears on telemetry loss and fades within 550ms at rest. Without fresh telemetry
 the ball recenters. It represents tilt, not position. Idle/other text is gray;
 recognized gesture text uses the PowerPoint accent.
-Keep keyboard focus visible and honor normal field editing. Avoid global letter
-shortcuts that would interfere with user and session inputs.
+Keep keyboard focus visible and honor normal editing in the session name field.
+Capture shortcuts apply outside the text field. Saved episodes scroll below
+the capture controls with no visible scrollbar.
 
 No logo, invented app mark, or in-app header. Keep the normal native Windows
 title bar and start maximized. The fullscreen action sits at the bottom of the

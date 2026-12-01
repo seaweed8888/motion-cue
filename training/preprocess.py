@@ -73,8 +73,12 @@ def load_recording(path):
 
 
 def read_event_sources(paths):
+    seen = set()
     for source in map(Path, paths):
-        path = source / "processed/events.json" if source.is_dir() else source
+        path = (source / "processed/events.json" if source.is_dir() else source).resolve()
+        if path in seen:
+            raise ValueError(f"Duplicate event source: {path}")
+        seen.add(path)
         raw = path.read_bytes()
         doc = json.loads(raw)
         if isinstance(doc, list):
@@ -83,7 +87,21 @@ def read_event_sources(paths):
 
 
 def load_events(paths):
-    return [event for _, _, doc in read_event_sources(paths) for event in doc["events"]]
+    events = [event for _, _, doc in read_event_sources(paths) for event in doc["events"]]
+    check_unique_events(events)
+    return events
+
+
+def check_unique_events(events):
+    seen = set()
+    for event in events:
+        samples = event["samples"]
+        if not samples:
+            raise ValueError(f"Empty event window in recording {event['recording_id']}")
+        key = (event["recording_id"], samples[0][0], samples[-1][0])
+        if key in seen:
+            raise ValueError(f"Duplicate event window in recording {event['recording_id']}")
+        seen.add(key)
 
 
 def main():
@@ -118,6 +136,8 @@ def main():
                        if b["start"] < window[-1,0] and b["end"] > window[0,0]]
             if len(matches) > 1:
                 raise ValueError("Segment overlaps multiple labels; inspect segmentation")
+            if matched.intersection(matches):
+                raise ValueError(f"Annotation matches multiple segments in {path}; review its boundaries")
             matched.update(matches)
             events.append({**identity, "label": doc["boundaries"][matches[0]]["label"] if matches else 0,
                            "samples": window.tolist()})

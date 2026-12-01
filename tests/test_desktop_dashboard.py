@@ -1,17 +1,20 @@
 """Native studio checks. No real keyboard events or hardware are used."""
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
 import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QPalette
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QMessageBox, QScrollArea
 from monitoring import dashboard
 from monitoring.event_router import Router
@@ -48,8 +51,10 @@ def test_offline_and_error_states(app, settings):
         assert window.prediction.text() == "Idle"
         assert window.findChild(QFrame, "header") is None
         assert window.findChild(QScrollArea, "sidebar").width() == window.findChild(QScrollArea, "health").width()
-        assert window.notice.isHidden() and window.capture_status.isHidden()
+        assert window.notice.isHidden() and "Load a model" in window.capture_status.text()
         copy = " ".join(label.text().lower() for label in window.findChildren(QLabel))
+        assert window.episodes.count() == 0 and "saved episodes" not in copy
+        assert "hard example mining" in copy
         for filler in ("ready when you are", "ready to record", "movement stays local", "no presentation keys are sent"):
             assert filler not in copy
         assert window.metrics["MQTT Broker"].text() == "Offline"
@@ -63,35 +68,29 @@ def test_offline_and_error_states(app, settings):
         window.close()
 
 
-def test_tilt_labeled_recording_and_settings(app, settings, tmp_path, monkeypatch):
+def test_session_history_and_settings(app, settings, tmp_path, monkeypatch):
     router = Router("test", Keyboard())
     router.connection(True)
-    live = LiveMonitor("test")
+    live = LiveMonitor("test", clock=lambda: 1)
     live.receive(telemetry([[t, 0, 9.81, 9.81, 0, 0, 0] for t in (0, .01, .02)]))
-    window = dashboard.Dashboard(router, live, settings)
+    window = dashboard.Dashboard(router, live, settings, user="one")
+    monkeypatch.setattr("monitoring.live.ROOT", tmp_path)
     try:
-        assert window.record.isEnabled()
+        assert not window.record.isEnabled() and window.session_button.isEnabled()
         assert window.metrics["Telemetry"].text() == "Streaming"
         assert window.tilt.target.isNull()
-        window.user.setText("one")
-        window.session.clear()
-        window.record_label.setCurrentIndex(2)
-        window.record.click()
-        assert not window.record_label.isEnabled() and window.stop.isEnabled()
-        assert window.record.isHidden() and not window.stop.isHidden() and not window.discard.isHidden()
-        live.receive(telemetry([[t, 0, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)]))
-        window.stop.click()
-        assert window.save.isEnabled() and "3 samples" in window.capture_status.text()
-        assert window.stop.isHidden() and not window.save.isHidden()
-        assert window.session.isEnabled()
-        window.session.setText("day1")
-        monkeypatch.setattr("monitoring.live.ROOT", tmp_path)
-        window.save.click()
-        wait_until(app, lambda: "save" not in window._jobs)
-        recordings = list((tmp_path / "data/day1/raw").glob("recording-*.json"))
-        assert len(recordings) == 1
-        assert json.loads(recordings[0].read_text())["session_id"] == "day1"
-        assert not window.save.isEnabled() and window.user.isEnabled()
+        window.session.setText("../bad")
+        window.session_button.click()
+        assert window.active_session is None and "Enter a session name" in window.error.text()
+        window.session.setText(" Day1 ")
+        window.session_button.click()
+        wait_until(app, lambda: window.active_session == "day1")
+        assert not window.session.isEnabled() and window.session.text() == "day1"
+        assert window.episodes.isHidden()
+        assert not window.record.isEnabled()
+        window.session_button.click()
+        assert window.active_session is None and window.session.isEnabled()
+        assert window.episodes.isHidden()
         window.acceleration.setValue(2.)
         window.threshold.setValue(.9)
         assert live.threshold == .9 and live.acceleration_onset == 2.
@@ -108,7 +107,29 @@ def test_tilt_labeled_recording_and_settings(app, settings, tmp_path, monkeypatc
     restored = dashboard.Dashboard(router, settings=settings)
     assert restored.threshold.value() == .9
     assert restored.acceleration.value() == 2.
-    restored.close()
+    raw = tmp_path / "data/day1/raw"
+    raw.mkdir(parents=True)
+    saved = dict(session_id="day1", user_id="one", boundaries=[])
+    for number in range(10):
+        path = raw / f"collector-{number}.json"
+        path.write_text(json.dumps(dict(saved, recording_id=path.stem)))
+    (raw / "other-user.json").write_text(json.dumps(dict(saved, user_id="someone-else")))
+    try:
+        restored.show()
+        restored.session_button.click()
+        wait_until(app, lambda: restored.active_session == "day1")
+        assert restored.episodes.count() == 10
+        assert restored.episodes.isVisible()
+        assert restored.episodes.item(9).text() == "Episode 10 · Unlabeled"
+        bar = restored.episodes.verticalScrollBar()
+        assert not bar.isVisible() and bar.maximum() > 0
+        restored.episodes.setCurrentRow(0)
+        QTest.keyClick(restored.episodes, Qt.Key.Key_End)
+        assert restored.episodes.currentRow() == 9 and bar.value() == bar.maximum()
+        restored.session_button.click()
+        assert restored.episodes.isHidden()
+    finally:
+        restored.close()
 
 
 def test_unsaved_close_can_cancel_or_discard(app, settings, monkeypatch):
@@ -116,6 +137,7 @@ def test_unsaved_close_can_cancel_or_discard(app, settings, monkeypatch):
     router.connection(True)
     live = LiveMonitor("test")
     live.receive(telemetry())
+    live.model = SimpleNamespace()
     live.start_recording("one", "day1", 1)
     window = dashboard.Dashboard(router, live, settings)
     window.show()
@@ -125,6 +147,69 @@ def test_unsaved_close_can_cancel_or_discard(app, settings, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Discard)
     assert window.close()
     assert live.recording is None
+
+
+def test_dashboard_reviews_and_saves_only_hard_example_mismatches(app, settings, tmp_path, monkeypatch):
+    router = Router("test", Keyboard())
+    router.connection(True)
+    live = LiveMonitor("test", clock=lambda: 1)
+    samples = json.loads(Path("data/sample/continuous.json").read_text())["samples"]
+    live.receive(telemetry(samples[:3], synthetic=True))
+    window = dashboard.Dashboard(router, live, settings, user="one")
+    monkeypatch.setattr("monitoring.live.ROOT", tmp_path)
+    try:
+        window.show()
+        wait_until(app, lambda: not window._jobs)
+        assert not window.record.isEnabled()
+        assert "Load a model" in window.capture_status.text()
+        live.install_model((tmp_path / "source.pkl", dict(model=SimpleNamespace(
+            predict_proba=lambda _: [[.01, .03, .95, .01]])), .75))
+        window.session.setFocus()
+        QTest.keyClicks(window.session, "vcsxq")
+        assert window.session.text() == "vcsxq" and live.recording is None
+        window.session.setText("mining-day")
+        window.session_button.click()
+        wait_until(app, lambda: window.active_session == "mining-day")
+        window.record_label.setCurrentIndex(2)
+        window.record.setFocus()
+        window.refresh()
+        QTest.keyClick(window.record, Qt.Key.Key_V)
+        assert live.snapshot()["recording_state"] == "recording"
+        assert not window.reset.isEnabled() and not window.models.isEnabled()
+        for start in range(3, len(samples), 10):
+            batch = samples[start:start + 10]
+            if len(batch) >= 3:
+                live.receive(telemetry(batch, synthetic=True))
+        QTest.keyClick(window.stop, Qt.Key.Key_C)
+        wait_until(app, lambda: window.inferred_label.currentData() == 2)
+        assert "Labels match" in window.capture_status.text() and not window.save.isEnabled()
+        with pytest.raises(ValueError, match="Only mismatches"):
+            live.save_hard_example(actual_label=2, inferred_label=2)
+        QTest.keyClick(window, Qt.Key.Key_S)
+        assert not list(tmp_path.rglob("hard-example-*.json"))
+        window.record_label.setCurrentIndex(3)
+        window.inferred_label.setCurrentIndex(1)
+        assert window.save.isEnabled()
+        QTest.keyClick(window.save, Qt.Key.Key_S)
+        wait_until(app, lambda: "save" not in window._jobs)
+        path, = (tmp_path / "data/mining-day/processed/hard_examples").glob("hard-example-*.json")
+        example, = json.loads(path.read_text())
+        assert example["label"] == 3 and example["synthetic"] and len(example["samples"]) > 3
+        assert example["hard_example"]["prediction"] == 1
+        assert example["hard_example"]["model_prediction"] == 2
+        assert example["hard_example"]["source_model"] == str(tmp_path / "source.pkl")
+        assert window.episodes.item(0).text() == "Episode 1 · Twist\nInferred Swipe left"
+        assert window.episodes.isVisible()
+        assert window.record.isEnabled()
+        QTest.keyClick(window.record, Qt.Key.Key_V)
+        assert live.snapshot()["recording_state"] == "recording"
+        QTest.keyClick(window.stop, Qt.Key.Key_X)
+        assert live.recording is None
+        QTest.keyClick(window.record, Qt.Key.Key_Q)
+        assert window._closed
+    finally:
+        live.discard_recording()
+        window.close()
 
 
 def test_enabled_keyboard_is_refused(app, settings):
@@ -245,7 +330,7 @@ def test_launch_help(module):
                             cwd=root if module else root/"monitoring",
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
-    assert "--config" in result.stdout and "--enable-keyboard" not in result.stdout
+    assert "--config" in result.stdout and "--user" in result.stdout and "--enable-keyboard" not in result.stdout
 
 
 def test_bad_config_exits_before_opening_window(tmp_path, capsys):
@@ -289,13 +374,16 @@ def test_model_loading_leaves_ui_responsive(app, settings, monkeypatch, tmp_path
     started, release = threading.Event(), threading.Event()
     path = tmp_path/"fixture.pkl"
 
-    def read(path):
+    def read(path, *, approved_digest):
+        assert approved_digest == "approved"
         started.set()
         assert release.wait(3)
         return Path(path), dict(model=object(), synthetic=True), .85
 
     monkeypatch.setattr(live, "read_model", read)
     try:
+        settings.setValue("model", str(path))
+        settings.setValue("model_sha256", "approved")
         window.models.addItem("Fixture", str(path))
         window.models.setCurrentIndex(1)
         assert started.wait(2)
@@ -312,8 +400,51 @@ def test_model_loading_leaves_ui_responsive(app, settings, monkeypatch, tmp_path
         wait_until(app, lambda: "model" not in window._jobs)
         window.close()
     assert live.model is None  # Closing invalidates in-flight inference.
-    assert window.threshold.value() == .85
+    assert window.threshold.value() == .75 and live.default_threshold == .85
     assert window.models.isEnabled()
+
+
+def test_changed_model_requires_approval_before_deserialization(app, settings, monkeypatch, tmp_path):
+    models = tmp_path / "models"
+    models.mkdir()
+    path = models / "fixture.pkl"
+    path.write_bytes(b"replacement")
+    settings.setValue("model", str(path))
+    settings.setValue("model_sha256", sha256(b"previous").hexdigest())
+    monkeypatch.setattr(dashboard, "ROOT", tmp_path)
+    live = LiveMonitor("test")
+    read_model = live.read_model
+    monkeypatch.setattr(live, "read_model", lambda path, **kw: read_model(path, models, **kw))
+    decoded = []
+
+    def decode(payload):
+        decoded.append(payload)
+        return dict(model=SimpleNamespace(n_features_in_=55, classes_=[0, 1, 2, 3]),
+                    feature_version=1, threshold=.85)
+
+    monkeypatch.setattr("monitoring.live.pickle.loads", decode)
+    window = dashboard.Dashboard(Router("test", Keyboard()), live, settings)
+    try:
+        wait_until(app, lambda: not window._jobs)
+        assert not decoded and "approve" in window.model_info.text()
+
+        def ask(*args):
+            path.write_bytes(b"changed during approval")
+            monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+            return QMessageBox.StandardButton.Yes
+
+        monkeypatch.setattr(QMessageBox, "question", ask)
+        window.models.setCurrentIndex(1)
+        wait_until(app, lambda: not window._jobs)
+        assert not decoded
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+        window.models.setCurrentIndex(1)
+        wait_until(app, lambda: not window._jobs)
+        assert decoded == [b"changed during approval"]
+        assert settings.value("model_sha256") == sha256(decoded[0]).hexdigest()
+        assert window.threshold.value() == .85
+    finally:
+        window.close()
 
 
 def test_failed_async_save_keeps_take_and_cancels_deferred_close(app, settings, monkeypatch):
@@ -321,9 +452,11 @@ def test_failed_async_save_keeps_take_and_cancels_deferred_close(app, settings, 
     router.connection(True)
     live = LiveMonitor("test")
     live.receive(telemetry())
+    live.model = SimpleNamespace()
     live.start_recording("one", "day1", 1)
     live.receive(telemetry([[t, 0, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)]))
     live.stop_recording()
+    monkeypatch.setattr(live, "analyze_hard_example", lambda: 2)
     window = dashboard.Dashboard(router, live, settings)
     started, release = threading.Event(), threading.Event()
 
@@ -332,9 +465,10 @@ def test_failed_async_save_keeps_take_and_cancels_deferred_close(app, settings, 
         assert release.wait(3)
         raise OSError("disk full")
 
-    monkeypatch.setattr(live, "save_recording", fail)
+    monkeypatch.setattr(live, "save_hard_example", fail)
     window.show()
     try:
+        wait_until(app, lambda: window.save.isEnabled())
         window.save_recording()
         assert started.wait(2)
         assert not window.save.isEnabled() and not window.discard.isEnabled()

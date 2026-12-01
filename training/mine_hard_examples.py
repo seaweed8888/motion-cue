@@ -13,7 +13,7 @@ from .train import load_model, split_events
 def mine(artifact, events, splits, min_confidence):
     if not 0 <= min_confidence <= 1:
         raise ValueError("Minimum confidence must be between 0 and 1")
-    rows = split_events(events, splits)["train"]
+    rows = split_events(events, splits, coverage=("train",))["train"]
     scores = artifact["model"].predict_proba([extract(e["samples"]) for e in rows])
     mined = []
     for event, probabilities in zip(rows, scores):

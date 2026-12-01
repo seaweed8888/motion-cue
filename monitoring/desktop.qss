@@ -36,6 +36,11 @@ QLineEdit:disabled, QComboBox:disabled { color: #969CA5; background: #EBEDF0; }
 QComboBox::drop-down { border: none; width: 26px; }
 QComboBox::down-arrow { image: url(@CHEVRON@); width: 10px; height: 6px; }
 QComboBox QAbstractItemView { background: #FFFFFF; selection-background-color: #E4E6EB; selection-color: #41464D; border: 1px solid #D9DCE2; }
+QListWidget#episodes { background: #C5CAD1; color: #16191E; border: 1px solid #AEB5BF; border-radius: 8px; padding: 3px; }
+QListWidget#episodes:focus { border-color: #343942; }
+QListWidget#episodes::item { border-radius: 4px; padding: 4px 8px; }
+QListWidget#episodes::item:hover { background: #D3D7DD; }
+QListWidget#episodes::item:selected { background: #E3E6EA; color: #16191E; }
 QDoubleSpinBox { padding-right: 10px; }
 QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width: 0px; height: 0px; border: none; }
 QDoubleSpinBox QLineEdit { border: none; border-radius: 0; background: transparent; padding: 0; }

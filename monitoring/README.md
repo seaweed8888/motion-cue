@@ -18,9 +18,14 @@ The requirements use PySide6-Essentials, which includes Qt Widgets without the
 unused Qt add-ons and web engine.
 
 The native studio never injects keys. Esc leaves fullscreen and F11 toggles it.
-Selected model, inference thresholds, user and session are remembered locally.
+Selected model, inference thresholds, recording user and last session name are
+remembered locally. On a shared laptop, launch `python -m monitoring.dashboard
+--user partner1` to set the recording user. Without `--user`, the studio uses
+the last saved recording user or the Windows account name.
 Place trusted training `.pkl` artifacts under `models/` and use Refresh model
-library to find them. Live inference uses the same 55-feature extraction and
+library to find them. Select a model to approve its current contents. The studio
+remembers the approved SHA-256 fingerprint. A file changed at the same path
+requires fresh approval before loading. Live inference uses the same 55-feature extraction and
 streaming segmentation as training; the confidence and onset controls affect
 laptop testing only. They do not rewrite the model or device firmware. The
 model's rejection threshold is the reset default. A fixture model is identified
@@ -52,18 +57,31 @@ configuration or connection are ignored. Results over two seconds old are ignore
 Display timing is best effort: device batching, MQTT, OS scheduling and display
 refresh add latency beyond the desktop timer.
 
-For labeled data, enter a user and choose one gesture type. Press Record, then
-Stop. Enter or edit the session name and press Save take (or Discard).
-Each take is annotated with that label
-over its entire captured interval. Saves write a temporary file before exposing
-the completed JSON, keep the take on failure, and finish before a requested close.
-Saved JSON files go under `data/<session>/raw/` and
-work with `python -m training.preprocess`. Keep all takes from one session in
-the same split. Empty/invalid/interrupted recordings cannot be saved. The limit
-is 300 seconds; closing with an unsaved take offers save/discard/cancel.
-Review collected gesture boundaries before training. Retraining remains in
-the existing training CLI. The device must publish calibrated SI-unit batches
-to `motioncue/<device_id>/telemetry`; hardware publishing is still pending.
+### Hard example mining
+
+Load a model, then use the **Hard Example Mining** panel.
+Enter a session name, click **Start session**, then press **V** to record one
+gesture. Start still,
+let the controller settle after the gesture, and press **C** to stop. The studio
+prefills the prediction from live inference on the exact window it classified.
+
+Review the **Actual label** and the prefilled **Inferred label**. Both can be
+edited. **S** saves a mismatch, **X** discards the take, and **Q** closes the
+studio. The session field keeps ordinary typing. Matching labels leave Save
+disabled. Use the [terminal collector](../training/README.md) for representative
+baseline recordings.
+
+Use **End session** when finished. The episode list appears after the first save
+or when reopening a session with saved episodes. It scrolls by wheel or keyboard.
+If a save fails, the take stays open for a retry. A requested close waits for an
+in-progress save. The device must publish calibrated SI-unit batches to
+`motioncue/<device_id>/telemetry`; hardware publishing is still pending.
+
+Each saved mismatch goes into `data/<session>/processed/hard_examples/` as a
+separate JSON file containing the detected window, reviewed labels, and the
+original model prediction. A take needs exactly one detected gesture and a completed
+live prediction. See the [training guide](../training/README.md#hard-examples-and-warm-start)
+to replay these windows.
 
 The separate browser host supports native Windows key
 injection using SendInput; it is disabled unless `--enable-keyboard` is supplied.

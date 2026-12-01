@@ -8,7 +8,9 @@ These fixtures are for pipeline checks.
 data/
   partner1-day1/
     raw/           # one JSON file per recording
-    processed/     # events.json after preprocessing
+    processed/
+      events.json      # output from preprocessing
+      hard_examples/   # reviewed dashboard mismatches
   splits.json      # assigns each user/session to a split
   sample/          # synthetic fixture
 ```
@@ -25,7 +27,7 @@ sample_rate_hz, SI units, samples and labeled boundaries. See the
 Both partners must collect separate train/validation/test sessions and ordinary
 handling; do not split windows from one recording across sets.
 
-Mining writes `hard_examples.json` beside a single event source by default.
+Offline mining writes `hard_examples.json` beside a single event source by default.
 For several sources, pass an explicit output such as
 `data/<training-session>/processed/hard_examples.json`. The batch keeps original
 samples, human labels, session IDs, and predictions for review. See the

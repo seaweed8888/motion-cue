@@ -9,8 +9,10 @@ The agent publishes bounded history and acknowledged state on
 `motioncue/<device_id>/host-state` every 400 ms. The backend forwards mode and
 mapping requests on `host-request`. Requests echo a single-use token, expire
 at the agent after 1.2 seconds, and are never retained or retried. HTTP success
-means submitted; the next state snapshot shows the result. Rapid concurrent
-requests sharing a token may be dropped; retry after the next state refresh.
+means submitted. The dashboard shows pending mode changes until the device
+acknowledges the matching command. It reports unconfirmed requests after three
+seconds. A second request using the same token receives HTTP 409 and can be
+retried after the next state refresh.
 Agent disconnect invalidates tokens and disarms the controller. Backend failure
 does not interrupt slide control. Agent state/history/mappings remain in memory.
 

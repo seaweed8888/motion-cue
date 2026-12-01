@@ -52,6 +52,7 @@ def test_pending_disarm_blocks_swipes_and_ack(live):
     assert r.receive("events",dict(b,seq=2,gesture="swipe_left",armed=True)) == "suppressed"
     r.receive("status",dict(b,seq=3,command_id=command["id"],armed=False))
     assert r.pending is None and not r.armed and not k.keys
+    assert r.snapshot()["mode_ack"] == command["id"]
 
 
 def test_remap_and_timeout(live):
@@ -64,6 +65,19 @@ def test_remap_and_timeout(live):
     now[0] += 1.6
     r.pulse()
     assert not r.online and not r.armed
+
+
+def test_late_status_cannot_revive_expired_session_between_pulses(live):
+    router, base, now, _ = live
+    start = now[0]
+    assert router.receive("events", dict(base, seq=1, gesture="twist", armed=True)) == "mode-change"
+    now[0] = start + 1.19
+    pulse = router.pulse()
+    now[0] = start + 1.51
+    assert router.receive("status", dict(base, seq=2, lease=pulse["lease"], armed=True)) == "stale"
+    assert not router.snapshot()["armed"]
+    with pytest.raises(ValueError, match="offline"):
+        router.command(True)
 
 
 @pytest.mark.parametrize("change",[{"seq":True},{"armed":"true"},{"v":7},{"gesture":"execute"}])

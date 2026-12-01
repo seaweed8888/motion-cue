@@ -88,12 +88,15 @@ def test_nonfinite_features_are_rejected():
 
 def test_train_routes_hard_examples_and_holds_out_other_sessions(tmp_path, monkeypatch):
     splits = {name: [f"user/{name}"] for name in ("train", "validation", "test")}
-    events = [dict(user_id="user", session_id=name, recording_id=name, label=label,
+    events = [dict(user_id="user", session_id=name, recording_id=f"{name}-{label}", label=label,
                    samples=motion_window(marker=i, magnitude=label + 1))
               for i, name in enumerate(splits) for label in range(4)]
     extra = [{**events[1], "samples": motion_window(magnitude=9)}]
-    for name, data in (("events", events), ("splits", splits), ("hard", extra)):
+    for name, data in (("events", events), ("splits", splits)):
         (tmp_path / f"{name}.json").write_text(json.dumps(data))
+    hard_dir = tmp_path / "hard_examples"
+    hard_dir.mkdir()
+    (hard_dir / "hard-example-take.json").write_text(json.dumps(extra))
     calls = []
 
     def augment_spy(windows, y, rng, paired, strength):
@@ -103,7 +106,7 @@ def test_train_routes_hard_examples_and_holds_out_other_sessions(tmp_path, monke
     monkeypatch.setattr(train, "augment_features", augment_spy)
     monkeypatch.setattr(sys, "argv", ["train", str(tmp_path / "events.json"),
                         str(tmp_path / "splits.json"), "--output", str(tmp_path / "model"),
-                        "--hard-examples", str(tmp_path / "hard.json"), "--augment"])
+                        "--hard-examples", str(hard_dir), "--augment"])
     train.main()
     windows = [event["samples"] for event in events[:4] + extra]
     assert calls == [(windows, False, 1.0), (windows, True, 1.0)]

@@ -21,8 +21,8 @@ python -m venv .venv
 .venv/Scripts/python -m monitoring.dashboard
 ```
 
-The native Qt studio shows live motion and telemetry health, records labeled
-takes, and loads trusted local models for testing. It never sends presentation
+The native Qt studio shows live motion and telemetry health, records hard
+examples, and loads trusted local models for testing. It never sends presentation
 keys. It starts a broker for a free, plain loopback MQTT endpoint or reuses an
 existing broker. You can open the studio without hardware. Live motion and
 recording need a source that publishes
@@ -48,10 +48,10 @@ optional Kubernetes dashboard, which is accessed through local port forwarding.
 Install the training dependencies with
 `.venv/Scripts/python -m pip install -r training/requirements.txt`.
 
-1. **Record a session.** In the studio, enter a user and choose a gesture label.
-   Record a take, stop, then name the session and save it. The
-   [terminal collector](training/README.md) prompts for the session name on its
-   first save if you omit it. New session names are stored in lowercase.
+1. **Record a session.** Use the [terminal collector](training/README.md) to
+   gather baseline recordings. It prompts for the session name on first save
+   if you omit it. The studio's [Hard Example Mining](monitoring/README.md#hard-example-mining)
+   panel saves reviewed mismatches against a loaded model.
 2. **Review and preprocess.** Check the gesture labels and boundaries. Run
    `.venv/Scripts/python -m training.preprocess data/partner1-day1` for a
    session named `partner1-day1`. Preprocessing reports annotations it could
@@ -74,7 +74,9 @@ data/
 ├── splits.json
 └── <session>/
     ├── raw/
-    └── processed/events.json
+    └── processed/
+        ├── events.json
+        └── hard_examples/
 
 models/<run>/
 ├── confusion_matrix.png
@@ -92,7 +94,7 @@ models/<run>/
 Explicit final evaluation writes `test/metrics.json` and
 `test/confusion_matrix.png` under the chosen variant.
 
-Generated recordings, processed data, and model folders are ignored by Git.
+Raw recordings and processed session data are ignored by Git.
 See the [training commands](training/README.md), [data layout](data/README.md),
 and [model artifacts](models/README.md).
 

@@ -37,7 +37,8 @@ def test_training_evaluation_export_and_preprocess(tmp_path,monkeypatch):
         events_path.parent.mkdir(parents=True)
         missed = [dict(user_id="one", session_id="test", recording_id="missing",
                        start=.01, end=.06, label=3)] if split == "test" else []
-        events_path.write_text(json.dumps(dict(events=[e for e in events if e["session_id"] == split],
+        events_path.write_text(json.dumps(dict(events=[e for e in events if e["session_id"] == split
+                                                       and (split != "test" or e["label"] != 3)],
                                               missed_annotations=missed)))
         sources.append(str(session))
     splits_path=tmp_path/"splits.json"
@@ -86,6 +87,8 @@ def test_training_evaluation_export_and_preprocess(tmp_path,monkeypatch):
         metrics = json.loads(metrics_path.read_text())
         assert metrics["synthetic"] and metrics["segmentation"]["complete"]
         assert metrics["segmentation"]["missed_annotation_count"] == (1 if split == "test" else 0)
+        assert metrics["missing_detected_labels"] == ([3] if split == "test" else [])
+        assert metrics["holdout_verified"]
         assert metrics["event_sources"][2]["sha256"] == sha256(events_path.read_bytes()).hexdigest()
         assert (model_folder / split / "confusion_matrix.png").exists()
     with pytest.raises(SystemExit):
@@ -94,6 +97,11 @@ def test_training_evaluation_export_and_preprocess(tmp_path,monkeypatch):
     monkeypatch.setattr(sys, "argv", [*sys.argv, "--overwrite"])
     evaluate.main()
     assert json.loads(metrics_path.read_text())["event_sources"][2]["sha256"] == sha256(events_path.read_bytes()).hexdigest()
+    changed = json.loads(events_path.read_bytes())
+    changed["missed_annotations"][0]["label"] = 2
+    events_path.write_text(json.dumps(changed))
+    with pytest.raises(ValueError, match="Held-out test data changed"):
+        evaluate.main()
     monkeypatch.setattr(sys,"argv",["export",str(model),"--output",str(tmp_path/"gesture_model.h"),"--allow-synthetic"])
     export_model.main()
     assert "MOTIONCUE_MODEL_READY 1" in (tmp_path/"gesture_model.h").read_text()
@@ -134,6 +142,64 @@ def test_preprocess_preserves_raw_and_previous_output(tmp_path, monkeypatch):
     assert set(tmp_path.iterdir()) == {raw, output}
 
 
+def test_preprocess_rejects_annotation_covering_two_windows(tmp_path, monkeypatch):
+    recording = json.loads(Path("data/sample/continuous.json").read_text())
+    samples = recording["samples"]
+    shift = round(samples[-1][0] + .01, 2)
+    recording["samples"] = samples + [[row[0] + shift, *row[1:]] for row in samples]
+    recording["boundaries"] = [dict(start=0, end=recording["samples"][-1][0], label=1)]
+    raw, output = tmp_path / "raw.json", tmp_path / "events.json"
+    raw.write_text(json.dumps(recording))
+    output.write_text("previous output")
+    monkeypatch.setattr(sys, "argv", ["preprocess", str(raw), "--output", str(output)])
+    with pytest.raises(ValueError, match="Annotation matches multiple segments"):
+        preprocess.main()
+    assert output.read_text() == "previous output"
+
+
+def test_ordinary_events_reject_duplicate_sources_and_windows(tmp_path):
+    session = tmp_path / "session"
+    path = session / "processed/events.json"
+    path.parent.mkdir(parents=True)
+    row = dict(recording_id="one", samples=[[0], [1]])
+    path.write_text(json.dumps([row]))
+    with pytest.raises(ValueError, match="Duplicate event source"):
+        preprocess.load_events([session, path])
+    other = tmp_path / "copied-events.json"
+    other.write_bytes(path.read_bytes())
+    with pytest.raises(ValueError, match="Duplicate event window"):
+        preprocess.load_events([session, other])
+
+
+@pytest.mark.parametrize("fail_at", ["generation", "installation"])
+def test_interrupted_export_preserves_the_existing_header(tmp_path, monkeypatch, fail_at):
+    from types import SimpleNamespace
+
+    output = tmp_path / "gesture_model.h"
+    output.write_text("working header")
+    metadata = output.with_suffix(".json")
+    metadata.write_text("working metadata")
+
+    def save(file, name):
+        Path(file).write_text("partial")
+        if fail_at == "generation":
+            raise OSError("disk full")
+
+    replace = Path.replace
+
+    def install(path, target):
+        if target == output:
+            raise OSError("header in use")
+        return replace(path, target)
+
+    monkeypatch.setattr(export_model.emlearn, "convert", lambda *args, **kwargs: SimpleNamespace(save=save))
+    monkeypatch.setattr(Path, "replace", install)
+    artifact = dict(model=SimpleNamespace(classes_=[0, 1, 2, 3]), feature_version=1, threshold=.75, synthetic=False)
+    with pytest.raises(OSError, match="disk full" if fail_at == "generation" else "header in use"):
+        export_model.export(artifact, output)
+    assert output.read_text() == "working header" and metadata.read_text() == "working metadata"
+
+
 def test_legacy_session_case_conflicts_are_reported(tmp_path, monkeypatch):
     recording = json.loads(Path("data/sample/continuous.json").read_text())
     recordings = [tmp_path / "one.json", tmp_path / "two.json"]
@@ -168,7 +234,7 @@ def test_evaluation_labels_synthetic_model_or_data(tmp_path, monkeypatch,
                                                  model_synthetic, data_synthetic):
     window = json.loads(Path("tests/fixtures/window.json").read_text())
     splits = {name: [f"one/{name}"] for name in ("train", "validation", "test")}
-    events = [dict(user_id="one", session_id=name, recording_id=name, label=label,
+    events = [dict(user_id="one", session_id=name, recording_id=f"{name}-{label}", label=label,
                    samples=window, synthetic=data_synthetic and label == 1)
               for name in splits for label in range(4)]
     model = RandomForestClassifier(n_estimators=1, max_depth=1, random_state=1).fit(
