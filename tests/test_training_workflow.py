@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 from pathlib import Path
 import sys
 import pickle
@@ -19,29 +20,113 @@ def test_training_evaluation_export_and_preprocess(tmp_path,monkeypatch):
             splits[split].append(f"{user}/{split}")
             for label in range(4):
                 for repeat in range(3):
-                    samples=augment(window,rng)
-                    samples[:,1]+=label
+                    samples = window
+                    if split == "train":
+                        samples = augment(window, rng)
+                        samples[:, 1] += label
+                        samples = samples.tolist()
                     events.append(dict(user_id=user,session_id=split,
                         recording_id=f"{user}-{split}-{label}-{repeat}",label=label,
-                        synthetic=True,samples=samples.tolist()))
-    events_path=tmp_path/"events.json"
-    events_path.write_text(json.dumps(events))
+                        synthetic=True, augmented=split == "train", samples=samples))
+    sources = []
+    for split in splits:
+        session = tmp_path / split
+        events_path = session / "processed/events.json"
+        events_path.parent.mkdir(parents=True)
+        missed = [dict(user_id="one", session_id="test", recording_id="missing",
+                       start=.01, end=.06, label=3)] if split == "test" else []
+        events_path.write_text(json.dumps(dict(events=[e for e in events if e["session_id"] == split],
+                                              missed_annotations=missed)))
+        sources.append(str(session))
     splits_path=tmp_path/"splits.json"
     splits_path.write_text(json.dumps(splits))
-    model=tmp_path/"model.pkl"
-    monkeypatch.setattr(sys,"argv",["train",str(events_path),str(splits_path),"--output",str(model),"--allow-synthetic"])
+    model_folder = tmp_path / "baseline"
+    model = model_folder / "model.pkl"
+    monkeypatch.setattr(sys,"argv",["train",*sources,str(splits_path),"--output",str(model_folder),"--allow-synthetic"])
     train.main()
-    monkeypatch.setattr(sys,"argv",["evaluate",str(model),str(events_path),"--output",str(tmp_path/"eval")])
+    metadata = json.loads((model_folder / "metadata.json").read_text())
+    assert metadata["splits"] == splits and metadata["event_sources"] == sources
+    for split in ("validation", "test"):
+        monkeypatch.setattr(sys, "argv", ["evaluate", str(model), *sources, "--split", split])
+        evaluate.main()
+        metrics_path = model_folder / split / "metrics.json"
+        metrics = json.loads(metrics_path.read_text())
+        assert metrics["synthetic"] and metrics["segmentation"]["complete"]
+        assert metrics["segmentation"]["missed_annotation_count"] == (1 if split == "test" else 0)
+        assert metrics["event_sources"][2]["sha256"] == sha256(events_path.read_bytes()).hexdigest()
+        assert (model_folder / split / "confusion_matrix.png").exists()
+    with pytest.raises(SystemExit):
+        evaluate.main()
+    events_path.write_bytes(events_path.read_bytes() + b" ")
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--overwrite"])
     evaluate.main()
-    assert json.loads((tmp_path/"eval/metrics.json").read_text())["synthetic"]
-    assert (tmp_path/"eval/confusion_matrix.png").exists()
+    assert json.loads(metrics_path.read_text())["event_sources"][2]["sha256"] == sha256(events_path.read_bytes()).hexdigest()
     monkeypatch.setattr(sys,"argv",["export",str(model),"--output",str(tmp_path/"gesture_model.h"),"--allow-synthetic"])
     export_model.main()
     assert "MOTIONCUE_MODEL_READY 1" in (tmp_path/"gesture_model.h").read_text()
-    output=tmp_path/"segmented.json"
-    monkeypatch.setattr(sys,"argv",["preprocess","data/sample/continuous.json","--output",str(output)])
+    session = tmp_path / "capture"
+    raw = session / "raw/first.json"
+    raw.parent.mkdir(parents=True)
+    recording = json.loads(Path("data/sample/continuous.json").read_text())
+    recording["boundaries"].append({"start": .01, "end": .06, "label": 3})
+    raw.write_text(json.dumps(recording))
+    monkeypatch.setattr(sys,"argv",["preprocess",str(session)])
     preprocess.main()
-    assert len(json.loads(output.read_text()))==1
+    result = json.loads((session / "processed/events.json").read_text())
+    assert len(result["events"]) == 1
+    assert result["missed_annotations"][0]["recording_id"] == recording["recording_id"]
+    assert result["missed_annotations"][0]["start"] == .01
+
+
+def test_preprocess_preserves_raw_and_previous_output(tmp_path, monkeypatch):
+    raw, output = tmp_path / "raw.json", tmp_path / "events.json"
+    original = Path("data/sample/continuous.json").read_bytes()
+    raw.write_bytes(original)
+    monkeypatch.setattr(sys, "argv", ["preprocess", str(raw), "--output", str(raw)])
+    with pytest.raises(SystemExit):
+        preprocess.main()
+    assert raw.read_bytes() == original
+
+    output.write_text("previous data")
+    monkeypatch.setattr(sys, "argv", ["preprocess", str(raw), "--output", str(output)])
+
+    def interrupted_dump(data, stream):
+        stream.write("partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(preprocess.json, "dump", interrupted_dump)
+    with pytest.raises(OSError, match="disk full"):
+        preprocess.main()
+    assert output.read_text() == "previous data"
+    assert set(tmp_path.iterdir()) == {raw, output}
+
+
+def test_legacy_session_case_conflicts_are_reported(tmp_path, monkeypatch):
+    recording = json.loads(Path("data/sample/continuous.json").read_text())
+    recordings = [tmp_path / "one.json", tmp_path / "two.json"]
+    for path, name in zip(recordings, ("Day1", "day1")):
+        path.write_text(json.dumps(dict(recording, session_id=name)))
+    output = tmp_path / "events.json"
+    monkeypatch.setattr(sys, "argv", ["preprocess", *map(str, recordings), "--output", str(output)])
+    with pytest.raises(ValueError, match="Session names differ only by case"):
+        preprocess.main()
+    assert not output.exists()
+    with pytest.raises(ValueError, match="Session names differ only by case"):
+        train.split_events([], {"train": ["one/Day1"], "validation": ["one/day1"], "test": ["one/day2"]})
+
+
+@pytest.mark.parametrize("split", ["validation", "test"])
+def test_augmented_recording_cannot_enter_held_out_split(tmp_path, monkeypatch, split):
+    recording = json.loads(Path("data/sample/continuous.json").read_text())
+    recording.update(user_id="one", session_id=split, augmented=True)
+    raw, processed = tmp_path / "raw.json", tmp_path / "events.json"
+    raw.write_text(json.dumps(recording))
+    monkeypatch.setattr(sys, "argv", ["preprocess", str(raw), "--output", str(processed)])
+    preprocess.main()
+
+    splits = {name: [f"one/{name}"] for name in ("train", "validation", "test")}
+    with pytest.raises(ValueError, match=f"Augmented recording .* cannot enter the {split} split"):
+        train.split_events(preprocess.load_events([processed]), splits)
 
 
 @pytest.mark.parametrize("model_synthetic", [False, True])
@@ -62,10 +147,15 @@ def test_evaluation_labels_synthetic_model_or_data(tmp_path, monkeypatch,
     events_path.write_text(json.dumps(events))
     import matplotlib.pyplot as plt
     titles = []
-    monkeypatch.setattr(plt, "savefig", lambda path: titles.append(plt.gca().get_title()))
+    def savefig(path):
+        titles.append(plt.gca().get_title())
+        path.write_bytes(b"plot")
+
+    monkeypatch.setattr(plt, "savefig", savefig)
     monkeypatch.setattr(sys, "argv", ["evaluate", str(model_path), str(events_path),
                                      "--output", str(tmp_path/"evaluation")])
     evaluate.main()
     metrics = json.loads((tmp_path/"evaluation/metrics.json").read_text())
     assert metrics["synthetic"] is (model_synthetic or data_synthetic)
+    assert not metrics["segmentation"]["complete"]
     assert ("SYNTHETIC FIXTURE" in titles[0]) is (model_synthetic or data_synthetic)

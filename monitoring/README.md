@@ -52,11 +52,12 @@ configuration or connection are ignored. Results over two seconds old are ignore
 Display timing is best effort: device batching, MQTT, OS scheduling and display
 refresh add latency beyond the desktop timer.
 
-For labeled data, enter user/session, choose one gesture type, press Record,
-then Stop and Save take (or Discard). Each take is annotated with that label
+For labeled data, enter a user and choose one gesture type. Press Record, then
+Stop. Enter or edit the session name and press Save take (or Discard).
+Each take is annotated with that label
 over its entire captured interval. Saves write a temporary file before exposing
 the completed JSON, keep the take on failure, and finish before a requested close.
-Saved JSON files go under `data/raw/` and
+Saved JSON files go under `data/<session>/raw/` and
 work with `python -m training.preprocess`. Keep all takes from one session in
 the same split. Empty/invalid/interrupted recordings cannot be saved. The limit
 is 300 seconds; closing with an unsaved take offers save/discard/cancel.

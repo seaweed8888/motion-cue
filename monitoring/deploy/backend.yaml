@@ -17,9 +17,11 @@ spec:
           ports:
             - containerPort: 8765
           readinessProbe:
-            httpGet: {path: /readyz, port: 8765}
+            exec:
+              command: [python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/readyz', timeout=1).close()"]
           livenessProbe:
-            httpGet: {path: /healthz, port: 8765}
+            exec:
+              command: [python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/healthz', timeout=1).close()"]
           resources:
             requests: {cpu: 50m, memory: 64Mi}
             limits: {cpu: 500m, memory: 256Mi}
@@ -28,12 +30,3 @@ spec:
       volumes:
         - name: config
           secret: {secretName: motioncue-backend}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: motioncue-backend
-spec:
-  selector: {app: motioncue-backend}
-  ports:
-    - {port: 8765, targetPort: 8765}

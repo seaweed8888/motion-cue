@@ -217,7 +217,7 @@ class Dashboard(QWidget):
         self.user.setAccessibleName("Recording user")
         self.session = QLineEdit(self.settings.value("session", ""))
         self.session.setPlaceholderText("Session")
-        self.session.setToolTip("Recording session, for example day1")
+        self.session.setToolTip("Name the session before recording or when reviewing a stopped take.")
         self.session.setAccessibleName("Recording session")
         identity = QHBoxLayout()
         identity.addWidget(self.user)
@@ -435,7 +435,8 @@ class Dashboard(QWidget):
             self.settings.setValue("model", str(result[0]))
             self.error.clear()
         elif kind == "save":
-            self.notice.setText(f"Saved {result.name} to data/raw/")
+            self.settings.setValue("session", self.session.text().strip())
+            self.notice.setText(f"Saved to {result}")
             self.error.clear()
             if self._close_after_save:
                 self._close_after_save = False
@@ -462,7 +463,6 @@ class Dashboard(QWidget):
         try:
             self.monitor.start_recording(self.user.text(), self.session.text(), self.record_label.currentData())
             self.settings.setValue("user", self.user.text().strip())
-            self.settings.setValue("session", self.session.text().strip())
             self.error.clear()
         except ValueError as exc:
             self.error.setText(str(exc))
@@ -473,7 +473,8 @@ class Dashboard(QWidget):
         self.refresh()
 
     def save_recording(self):
-        self.run_task("save", self.monitor.save_recording)
+        session = self.session.text().strip()
+        self.run_task("save", lambda: self.monitor.save_recording(session=session))
         self.refresh()
 
     def discard_recording(self):
@@ -535,7 +536,8 @@ class Dashboard(QWidget):
         self.stop.setEnabled(state == "recording")
         self.save.setEnabled(state == "review" and "save" not in self._jobs and not live["recording_error"] and live["recording_count"] >= 3)
         self.discard.setEnabled(state != "idle" and "save" not in self._jobs)
-        for control in (self.user, self.session, self.record_label):
+        self.session.setEnabled(state != "recording" and "save" not in self._jobs)
+        for control in (self.user, self.record_label):
             control.setEnabled(state == "idle")
         self.capture_status.setText("" if state == "idle" else
                                    f"{live['recording_count']:,} samples · {'Recording' if state == 'recording' else 'Review take'}")

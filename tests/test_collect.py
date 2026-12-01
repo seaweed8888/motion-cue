@@ -87,11 +87,28 @@ def test_start_stop_save_discard_and_repeat(capture, monkeypatch, capsys):
     assert client.closed and client.subscriptions == ["motioncue/test/telemetry"]
 
 
-@pytest.mark.parametrize("problem", ["empty", "duplicate", "restart", "disconnect", "invalid"])
+def test_name_session_on_first_save_and_reuse_it(capture, monkeypatch, tmp_path):
+    client, _ = capture
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", sys.argv[:5])
+    names = iter(["../outside", "Evening run"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(names))
+    script_keys(monkeypatch, client, [
+        "v", client.emit, "c", "s", "s", "v", client.emit, "c", "s", "q",
+    ])
+    collect.main()
+    recordings = [json.loads(path.read_text()) for path in
+                  (tmp_path / "data/evening run/raw").glob("*.json")]
+    assert len(recordings) == 2
+    assert {record["session_id"] for record in recordings} == {"evening run"}
+
+
+@pytest.mark.parametrize("problem", ["empty", "duplicate", "restart", "disconnect", "invalid",
+                                     "gap_between", "gap_within", "units", "rate"])
 def test_bad_capture_cannot_be_saved(capture, monkeypatch, capsys, problem):
     client, output = capture
     commands = ["v"]
-    if problem != "empty":
+    if problem not in ("empty", "gap_within", "units", "rate"):
         commands.append(client.emit)
     if problem == "duplicate":
         commands.append(client.emit)
@@ -101,6 +118,13 @@ def test_bad_capture_cannot_be_saved(capture, monkeypatch, capsys, problem):
         commands.append(lambda: client.on_disconnect())
     elif problem == "invalid":
         commands.append(lambda: client.emit(samples=[[0]*7]*3))
+    elif problem in ("gap_between", "gap_within"):
+        times = (.06, .07, .08) if problem == "gap_between" else (0, .04, .05)
+        commands.append(lambda: client.emit(samples=[[t, 0, 0, 9.81, 0, 0, 0] for t in times]))
+    elif problem == "units":
+        commands.append(lambda: client.emit(units={}))
+    elif problem == "rate":
+        commands.append(lambda: client.emit(sample_rate_hz=0))
     script_keys(monkeypatch, client, [*commands, "c", "s", "x", "q"])
     collect.main()
     assert not output.exists()

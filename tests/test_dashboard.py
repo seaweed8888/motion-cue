@@ -1,10 +1,11 @@
 import json
 import threading
+import sys
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from http.server import ThreadingHTTPServer
 import pytest
-from monitoring.app import make_handler
+from monitoring.app import main, make_handler
 from monitoring.event_router import Router
 from .test_event_routing import Keyboard
 
@@ -17,9 +18,13 @@ def test_local_dashboard_and_mutation_token():
     base=f"http://127.0.0.1:{server.server_port}"
     try:
         with urlopen(base) as response:
-            assert b"Your next move" in response.read()
+            assert b"<h1>Motion Cue</h1>" in response.read()
         with urlopen(base+"/api/state") as response:
             state=json.load(response)
+        with urlopen(base+"/api/stream", timeout=2) as response:
+            assert json.loads(response.readline().removeprefix(b"data: "))["token"] == state["token"]
+            assert response.readline() == b"\n"
+            assert "token" not in json.loads(response.readline().removeprefix(b"data: "))
         data=json.dumps({"swipe_left":"PageUp","swipe_right":"Space"}).encode()
         with pytest.raises(HTTPError) as error:
             urlopen(Request(base+"/api/mappings",data=data))
@@ -37,3 +42,12 @@ def test_local_dashboard_and_mutation_token():
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_backend_rejects_non_loopback_http(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "backend.json"
+    config.write_text(json.dumps({"role": "backend", "web_bind": "0.0.0.0"}))
+    monkeypatch.setattr(sys, "argv", ["monitoring.app", "--config", str(config)])
+    with pytest.raises(SystemExit):
+        main()
+    assert "Backend HTTP must bind to 127.0.0.1" in capsys.readouterr().err

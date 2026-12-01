@@ -7,7 +7,8 @@ import time
 import numpy as np
 import pytest
 from sklearn.ensemble import RandomForestClassifier
-from monitoring.live import LABELS, LiveMonitor, UNITS
+from monitoring.live import LABELS, LiveMonitor
+from training.telemetry import UNITS
 from training.features import extract
 from training.preprocess import load_recording, segment
 

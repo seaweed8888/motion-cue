@@ -49,12 +49,15 @@ def make_handler(router):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 try:
+                    state = dict(router.snapshot(), token=token)
                     while True:
-                        self.wfile.write(("data: " + json.dumps(router.snapshot()) + "\n\n").encode())
+                        self.wfile.write(("data: " + json.dumps(state) + "\n\n").encode())
                         self.wfile.flush()
                         time.sleep(0.4)
+                        state = router.snapshot()
                 except (ConnectionError, OSError):
                     return
             assets = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -92,12 +95,15 @@ def main():
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text())
     role = config.get("role", "agent")
+    bind = config.get("web_bind", "127.0.0.1")
     if role not in ("agent", "backend") or (role == "backend" and args.enable_keyboard):
         parser.error("role must be agent or backend; backend cannot enable keyboard")
+    if role == "backend" and bind != "127.0.0.1":
+        parser.error("Backend HTTP must bind to 127.0.0.1; use local port forwarding")
     router = (RemoteRouter if role == "backend" else Router)(config["device_id"], Keyboard(args.enable_keyboard))
     listener = Listener(config, router)
     threading.Thread(target=listener.run, daemon=True).start()
-    server = ThreadingHTTPServer((config.get("web_bind", "127.0.0.1"), config.get("web_port", 8765)), make_handler(router))
+    server = ThreadingHTTPServer((bind, config.get("web_port", 8765)), make_handler(router))
     print(f"Dashboard: http://127.0.0.1:{server.server_port} (keyboard {'ON' if args.enable_keyboard else 'dry-run'})")
     try:
         server.serve_forever()

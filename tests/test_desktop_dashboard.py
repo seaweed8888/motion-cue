@@ -1,4 +1,5 @@
 """Native studio checks. No real keyboard events or hardware are used."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -73,7 +74,7 @@ def test_tilt_labeled_recording_and_settings(app, settings, tmp_path, monkeypatc
         assert window.metrics["Telemetry"].text() == "Streaming"
         assert window.tilt.target.isNull()
         window.user.setText("one")
-        window.session.setText("day1")
+        window.session.clear()
         window.record_label.setCurrentIndex(2)
         window.record.click()
         assert not window.record_label.isEnabled() and window.stop.isEnabled()
@@ -82,11 +83,14 @@ def test_tilt_labeled_recording_and_settings(app, settings, tmp_path, monkeypatc
         window.stop.click()
         assert window.save.isEnabled() and "3 samples" in window.capture_status.text()
         assert window.stop.isHidden() and not window.save.isHidden()
-        save = live.save_recording
-        monkeypatch.setattr(live, "save_recording", lambda: save(tmp_path))
+        assert window.session.isEnabled()
+        window.session.setText("day1")
+        monkeypatch.setattr("monitoring.live.ROOT", tmp_path)
         window.save.click()
         wait_until(app, lambda: "save" not in window._jobs)
-        assert len(list(tmp_path.glob("recording-*.json"))) == 1
+        recordings = list((tmp_path / "data/day1/raw").glob("recording-*.json"))
+        assert len(recordings) == 1
+        assert json.loads(recordings[0].read_text())["session_id"] == "day1"
         assert not window.save.isEnabled() and window.user.isEnabled()
         window.acceleration.setValue(2.)
         window.threshold.setValue(.9)
@@ -323,7 +327,7 @@ def test_failed_async_save_keeps_take_and_cancels_deferred_close(app, settings, 
     window = dashboard.Dashboard(router, live, settings)
     started, release = threading.Event(), threading.Event()
 
-    def fail():
+    def fail(**kwargs):
         started.set()
         assert release.wait(3)
         raise OSError("disk full")

@@ -26,7 +26,6 @@ bool Segmenter::push(const Sample& s) {
         event.push_back(s);quiet=settled?(quiet<0?s.t:quiet):-1;
         bool overlong=s.t-started>=2.f || event.size()>=256;
         if(overlong || (quiet>=0 && s.t-quiet>=.2f)) {
-            state=MotionState::CLASSIFYING;
             ended=s.t;quiet=-1;state=MotionState::WAIT_FOR_IDLE;
             return !overlong;
         }

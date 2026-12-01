@@ -9,7 +9,8 @@ import threading
 import time
 import uuid
 import paho.mqtt.client as mqtt
-from .features import validate
+from .session_paths import session_name
+from .telemetry import count_gaps, parse_telemetry
 
 
 def read_key():
@@ -21,16 +22,23 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--config", default="monitoring/config.example.json")
     p.add_argument("--user", required=True)
-    p.add_argument("--session", required=True)
+    p.add_argument("--session", help="Session name; prompted on first save if omitted")
     p.add_argument("--seconds", type=float, help="Timed capture instead of interactive controls (max 300)")
-    p.add_argument("--output", required=True)
+    p.add_argument("--output", help="Override the recording path")
     args = p.parse_args()
     if args.seconds is not None and not 0 < args.seconds <= 300:
         p.error("Capture duration must be between 0 and 300 seconds")
     if args.seconds is None and (sys.platform != "win32" or not sys.stdin.isatty()):
         p.error("Interactive capture requires a Windows terminal; use --seconds for timed capture")
-    output = Path(args.output)
-    if output.exists():
+    if not args.session and not sys.stdin.isatty():
+        p.error("Pass --session when running without a terminal")
+    if args.session is not None:
+        try:
+            args.session = session_name(args.session)
+        except ValueError as exc:
+            p.error(str(exc))
+    output = Path(args.output) if args.output else None
+    if output is not None and output.exists():
         p.error(f"Output already exists: {output}")
     config = json.loads(Path(args.config).read_text())
     samples, metadata, failures = [], {}, []
@@ -48,21 +56,18 @@ def main():
     def received(c, u, msg):
         nonlocal synthetic
         with lock:
-            if state != "recording":
+            if state != "recording" or failures:
                 return
             try:
                 if msg.retain or len(msg.payload) > 65536:
                     raise ValueError("Retained/oversize telemetry")
                 doc = json.loads(msg.payload)
-                if doc["v"] != 1 or doc["device_id"] != config["device_id"]:
-                    raise ValueError("Wrong telemetry version/device")
-                batch = validate(doc["samples"])
-                meta = {k:doc[k] for k in ("boot_id", "sample_rate_hz", "units")}
+                batch, meta = parse_telemetry(doc, config["device_id"], msg.retain)
                 if metadata and metadata != meta:
                     raise ValueError("Device restarted or metadata changed")
+                if count_gaps(batch[:, 0], meta["sample_rate_hz"], samples[-1][0] if samples else None):
+                    raise ValueError("Acquisition gap; discard and record again")
                 metadata.update(meta)
-                if samples and batch[0,0] <= samples[-1][0]:
-                    raise ValueError("Nonmonotonic acquisition timestamps")
                 samples.extend(batch.tolist())
                 synthetic |= bool(doc.get("synthetic", False))
             except (ValueError, KeyError, TypeError) as exc:
@@ -77,9 +82,17 @@ def main():
     def save(number):
         if failures or not samples:
             raise ValueError(f"Capture invalid: {failures or 'no telemetry received'}")
+        if args.session is None:
+            try:
+                args.session = session_name(input("\nSession name: "))
+            except (EOFError, KeyboardInterrupt):
+                raise ValueError("Session name entry cancelled") from None
         doc = dict(metadata, user_id=args.user, session_id=args.session,
                    recording_id=uuid.uuid4().hex, samples=samples, boundaries=[], synthetic=synthetic)
-        path = output if number == 1 else output.with_name(f"{output.stem}-{number:03d}{output.suffix}")
+        if output is None:
+            path = Path("data") / args.session / "raw" / f"recording-{doc['recording_id']}.json"
+        else:
+            path = output if number == 1 else output.with_name(f"{output.stem}-{number:03d}{output.suffix}")
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                                  suffix=".partial", delete=False)
@@ -101,13 +114,13 @@ def main():
     client.loop_start()
     try:
         if args.seconds is not None:
-            print(f"Session {args.session} - collecting for {args.seconds:g} seconds...")
+            print(f"Collecting for {args.seconds:g} seconds...")
             time.sleep(args.seconds)
             with lock:
                 state = "review"
                 save(1)
             return
-        print(f"Session {args.session} | User {args.user}")
+        print(f"Session {args.session or '(name on save)'} | User {args.user}")
         print("V start | C stop | S save stopped recording | X discard | Q quit (no Enter needed)")
         print("Ready. Start telemetry on the device, then press V. Maximum recording: 300 seconds.")
         number, started, last_count = 1, 0, -1
@@ -131,7 +144,7 @@ def main():
                         print(f"\nRecording {number} started. C stop | X discard")
                 elif key == "c" and state == "recording":
                     state = "review"
-                    print(f"\nSession {args.session} - {len(samples)} samples (recording {number}, stopped)")
+                    print(f"\nSession {args.session or '(unnamed)'} - {len(samples)} samples (recording {number}, stopped)")
                     if failures:
                         print(f"Invalid capture: {failures[0]}")
                     print("S save | X discard")
@@ -162,7 +175,7 @@ def main():
                     print("\nUnsaved recording kept. C stop, then S save; or X discard before quitting.")
                 if state == "recording" and len(samples) != last_count:
                     last_count = len(samples)
-                    print(f"\rSession {args.session} - {last_count} samples (recording {number})", end="", flush=True)
+                    print(f"\rSession {args.session or '(unnamed)'} - {last_count} samples (recording {number})", end="", flush=True)
     finally:
         with lock:
             state = "idle"

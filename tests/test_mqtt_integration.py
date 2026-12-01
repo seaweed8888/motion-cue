@@ -7,7 +7,7 @@ from amqtt.broker import Broker
 from monitoring.event_router import Router
 from monitoring.mqtt_listener import Listener
 from monitoring.remote import RemoteRouter
-from shared.examples.simulate import Simulator
+from .mqtt_device import Simulator
 from .test_event_routing import Keyboard
 
 

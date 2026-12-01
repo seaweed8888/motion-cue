@@ -9,12 +9,13 @@ import time
 import uuid
 
 import numpy as np
-from training.features import FEATURE_COUNT, FEATURE_VERSION, extract, validate
+from training.features import FEATURE_COUNT, FEATURE_VERSION, extract
 from training.preprocess import Segmenter
+from training.session_paths import session_name
+from training.telemetry import count_gaps, parse_telemetry
 
 ROOT = Path(__file__).resolve().parents[1]
-LABELS = json.loads((ROOT / "shared/labels.json").read_text())
-UNITS = {"acceleration": "m/s2", "gyroscope": "rad/s", "time": "s"}
+LABELS = {"0": "other", "1": "swipe_left", "2": "swipe_right", "3": "twist"}
 
 
 class LiveMonitor:
@@ -115,23 +116,12 @@ class LiveMonitor:
     def receive(self, doc, retained=False):
         with self.lock:
             try:
-                if (retained or not isinstance(doc, dict) or type(doc.get("v")) is not int
-                        or doc["v"] != 1 or doc.get("device_id") != self.device_id):
-                    raise ValueError("Invalid telemetry envelope")
-                if doc.get("units") != UNITS or not isinstance(doc.get("boot_id"), str) or not doc["boot_id"]:
-                    raise ValueError("Telemetry needs a boot ID and calibrated SI units")
-                nominal = doc["sample_rate_hz"]
-                if type(nominal) not in (int, float) or not 0 < nominal <= 1000:
-                    raise ValueError("Invalid telemetry sample rate")
-                batch = validate(doc["samples"])
-                metadata = {key: doc[key] for key in ("boot_id", "sample_rate_hz", "units")}
+                batch, metadata = parse_telemetry(doc, self.device_id, retained)
+                nominal = metadata["sample_rate_hz"]
                 changed = self.metadata is not None and metadata != self.metadata
                 if changed:
                     self.disconnected()
-                if self.last_t is not None and batch[0, 0] <= self.last_t:
-                    raise ValueError("Out-of-order or duplicate telemetry")
-                times = batch[:, 0] if self.last_t is None else np.r_[self.last_t, batch[:, 0]]
-                gap_count = int(np.count_nonzero(np.diff(times) > 2.5 / nominal))
+                gap_count = count_gaps(batch[:, 0], nominal, self.last_t)
                 stale = self.last_seen is not None and self.clock() - self.last_seen > 1.5
                 if gap_count or stale:
                     self.gaps += max(1, gap_count)
@@ -254,8 +244,8 @@ class LiveMonitor:
         with self.lock:
             if self.recording is not None:
                 raise ValueError("Save or discard the current recording first")
-            if not user.strip() or not session.strip() or str(label) not in LABELS:
-                raise ValueError("Enter a user, session and gesture label")
+            if not user.strip() or str(label) not in LABELS:
+                raise ValueError("Enter a user and gesture label")
             if not self.connected or self.last_seen is None or self.clock()-self.last_seen > 1.5:
                 raise ValueError("Connect a device publishing live telemetry first")
             self.recording = dict(state="recording", user_id=user.strip(), session_id=session.strip(),
@@ -271,7 +261,7 @@ class LiveMonitor:
         with self.lock:
             self.recording = None
 
-    def save_recording(self, directory=ROOT / "data/raw"):
+    def save_recording(self, directory=None, *, session=None):
         with self.lock:
             record = self.recording
             if not record or record["state"] != "review":
@@ -280,10 +270,11 @@ class LiveMonitor:
                 raise ValueError(record["error"] or "Recording contains no complete telemetry batch")
             identifier = uuid.uuid4().hex
             samples = record["samples"]
-            doc = dict(record["metadata"], user_id=record["user_id"], session_id=record["session_id"],
+            name = session_name(session if session is not None else record["session_id"])
+            doc = dict(record["metadata"], user_id=record["user_id"], session_id=name,
                        recording_id=identifier, samples=samples, synthetic=record["synthetic"],
                        boundaries=[dict(start=samples[0][0], end=samples[-1][0], label=record["label"])])
-        directory = Path(directory)
+        directory = Path(directory) if directory is not None else ROOT / "data" / name / "raw"
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"recording-{identifier}.json"
         temporary = path.with_suffix(".json.partial")

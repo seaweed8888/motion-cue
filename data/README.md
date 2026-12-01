@@ -2,10 +2,31 @@
 
 sample/continuous.json is explicitly synthetic, 100 Hz, with one simulated motion
 and surrounding idle context. tests/fixtures/window.json is derived from it.
-These verify mechanics, not sensor behavior. Raw/processed data is ignored.
+These fixtures are for pipeline checks.
+
+```text
+data/
+  partner1-day1/
+    raw/           # one JSON file per recording
+    processed/     # events.json after preprocessing
+  splits.json      # assigns each user/session to a split
+  sample/          # synthetic fixture
+```
+
+Use a distinct session name for each collection session, for example
+`partner1-day1`. New session names are saved in lowercase. Reuse the same name
+for subsequent takes. If existing recordings use case variants for one session,
+make their session IDs and the split manifest agree before preprocessing. Raw and
+processed folders are ignored by Git.
 
 Recording JSON carries user/session/recording IDs, acquisition timestamps,
 sample_rate_hz, SI units, samples and labeled boundaries. See the
 [training guide](../training/README.md).
 Both partners must collect separate train/validation/test sessions and ordinary
 handling; do not split windows from one recording across sets.
+
+Mining writes `hard_examples.json` beside a single event source by default.
+For several sources, pass an explicit output such as
+`data/<training-session>/processed/hard_examples.json`. The batch keeps original
+samples, human labels, session IDs, and predictions for review. See the
+[training guide](../training/README.md#hard-examples-and-warm-start).

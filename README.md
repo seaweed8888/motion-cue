@@ -1,92 +1,82 @@
 # Motion Cue
 
-ESP32-S3 gesture controller for Windows presentations. Twist arms/disarms;
-swipes send mapped presentation keys. See the [documentation index](docs/README.md)
-for guides, specifications and project history.
+Motion Cue is an ESP32-S3 gesture controller in development for Windows
+presentations. The planned controls are a twist to arm or disarm and left and
+right swipes to send mapped keys while armed.
 
-Implemented: native Windows host, local dashboard, MQTT session/lease validation,
-manual device simulator, recording/training/export tools, portable C++ segmentation,
-features and mode logic. **Not hardware-ready:** exact board and IMU are unknown;
-sensor driver, board loop and Wi-Fi/MQTT transport integration remain pending.
-The ESP-IDF/EIM firmware project can build a disarmed boot scaffold; see
-[firmware build and flash instructions](firmware/README.md).
-No real dataset, trained release model, or measured gesture accuracy exists yet.
+The Windows studio, browser host, and model training pipeline are implemented.
+The ESP-IDF firmware boots disarmed and includes the portable gesture logic.
+A real controller still needs a confirmed board and IMU, calibrated sampling,
+and Wi-Fi/MQTT integration. This checkout contains a synthetic recording for
+pipeline checks. A real dataset, trained gesture model, and measured accuracy
+are still pending.
 
-## Run the Windows host
+## Run the Windows studio
 
-Use Python 3.13 (tested) and a native desktop-user terminal.
+From the repository root, using Python 3.13 in PowerShell:
 
 ```powershell
 python -m venv .venv
 .venv/Scripts/python -m pip install -r monitoring/requirements.txt
-.venv/Scripts/python monitoring/dashboard.py
+.venv/Scripts/python -m monitoring.dashboard
 ```
 
-The native Qt studio opens maximized with the normal Windows title bar and
-window controls, with a tilt ball, local model testing,
-labeled recording and device health. It **never injects keys**. Esc leaves
-fullscreen; F11 toggles it. Load trusted `.pkl` models from `models/`. You can
-also run `python -m monitoring.dashboard`, or launch
-`dashboard.py` directly from the `monitoring` folder. The example config is found
-relative to the script; use `--config monitoring/config.json` for a custom config.
-The browser dashboard remains available through `python -m monitoring.app`
-at http://127.0.0.1:8765.
-The native dashboard starts its bundled local MQTT broker automatically when
-the configured loopback address/port is unused, or reuses an existing broker.
-Closing the dashboard stops only the broker it started. The separate browser
-dashboard still needs a running broker (for example, `mosquitto -v`).
-To use the physical device later, configure an authenticated LAN listener and
-per-device topic ACLs; see [monitoring/README.md](monitoring/README.md).
+The native Qt studio shows live motion and telemetry health, records labeled
+takes, and loads trusted local models for testing. It never sends presentation
+keys. It starts a broker for a free, plain loopback MQTT endpoint or reuses an
+existing broker. You can open the studio without hardware. Live motion and
+recording need a source that publishes
+[calibrated MQTT telemetry](docs/reference/mqtt-protocol.md).
 
-In another terminal, exercise the complete MQTT/dashboard path:
+### Browser controls
+
+With a separate MQTT broker running, launch the browser host and open
+`http://127.0.0.1:8765`:
 
 ```powershell
-.venv/Scripts/python shared/examples/simulate.py
+.venv/Scripts/python -m monitoring.app
 ```
 
-Type `twist`, then `swipe_right`, then `swipe_left`. This is explicitly a manual
-fixture, not sensor recognition, and does not publish raw telemetry for the tilt
-display or local inference. For real key output, use the separate browser host
-`python -m monitoring.app --enable-keyboard`, focus a test presentation, and use
-the controller. Run only one host at a time.
-Mappings are session-local and reset when the host restarts.
+The default is a dry run. On Windows, add `--enable-keyboard` to send keys to the
+focused presentation when an armed controller reports an accepted swipe. Run one
+control host per device. See the [host guide](monitoring/README.md) for broker
+configuration and the [deployment guide](docs/reference/kubernetes.md) for the
+optional Kubernetes dashboard, which is accessed through local port forwarding.
 
-## Develop and verify
+## Record, train, and evaluate
 
-```powershell
-.venv/Scripts/python -m pip install -r training/requirements.txt -r tests/requirements.txt
-.venv/Scripts/python -m pytest -q
+Install the training dependencies with
+`.venv/Scripts/python -m pip install -r training/requirements.txt`.
+
+1. **Record a session.** In the studio, enter a user and choose a gesture label.
+   Record a take, stop, then name the session and save it. The
+   [terminal collector](training/README.md) prompts for the session name on its
+   first save if you omit it. New session names are stored in lowercase.
+2. **Review and preprocess.** Check the gesture labels and boundaries. Run
+   `.venv/Scripts/python -m training.preprocess data/partner1-day1` for a
+   session named `partner1-day1`. Preprocessing reports annotations it could
+   not match to a detected window.
+3. **Split and train.** In `data/splits.json`, assign whole `user/session` groups
+   to train, validation, or test. Train a Random Forest on 55 features per
+   window. Augmentation and replay of reviewed hard examples use training
+   sessions only.
+4. **Evaluate and export.** Use validation to select the model and rejection
+   threshold, then evaluate once on held-out test sessions. Reports record
+   input hashes and keep segmentation misses separate from classifier scores.
+   Export a reviewed model as a C header for the firmware.
+
+```text
+data/<session>/raw/                   JSON recordings
+data/<session>/processed/events.json  Segmented windows and missed annotations
+data/splits.json                      Session assignments
+models/<name>/model.pkl               Trained model
+models/<name>/metadata.json           Training settings and inputs
+models/<name>/validation/             Validation metrics and plot
+models/<name>/test/                   Test metrics and plot
 ```
 
-C++ parity tests require a C++17 compiler. On Windows use an x64 Visual Studio
-Developer Command Prompt with `set DISTUTILS_USE_SDK=1` if compiler auto-discovery
-fails. Tests compile and execute native C++ feature/segmentation/export checks.
+Generated recordings, processed data, and model folders are ignored by Git.
+See the [training commands](training/README.md), [data layout](data/README.md),
+and [model artifacts](models/README.md).
 
-See [training](training/README.md), [firmware](firmware/README.md),
-[protocol](docs/reference/mqtt-protocol.md), and
-[hardware decisions](docs/reference/hardware.md).
-
-## Repository organization
-
-Application and firmware code live in `monitoring/`, `training/`, `firmware/`
-and `shared/`; automated checks live in `tests/`. Data and model artifacts belong
-in `data/` and `models/`. Each component keeps its own usage `README.md`.
-
-Cross-project documentation belongs under [docs/](docs/README.md): specifications
-in `reference/`, measurements and reviews in `reports/`, and historical plans
-in `archive/`. Root `PRODUCT.md` and `DESIGN.md` are the product/design context
-used by Impeccable. [AGENTS.md](AGENTS.md) records placement and maintenance rules
-for future agents.
-
-## Remaining project work
-
-1. Confirm board, IMU and twist-toggle behavior. Firmware now uses ESP-IDF via EIM.
-2. Integrate and calibrate hardware; verify acquisition timing and six SI channels.
-3. Collect both partners across independent sessions, including ordinary handling.
-4. Train, validate and test; deploy the exported model only after parity checks.
-5. Measure device RAM/flash/latency and trial desktop/browser presentations.
-6. Complete the course report, narrated video, team names and teamwork assessment.
-
-AI assistance was used for the initial implementation, tests and documentation.
-Team members must review and understand it. No open-source license has been
-chosen; see LICENSE. Course timing in the handoff has not been independently verified.
+AI assistance was used for code implementation and tests

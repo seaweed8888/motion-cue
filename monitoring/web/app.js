@@ -6,7 +6,8 @@ function render(state) {
   el('mode').textContent = state.online ? (state.armed ? 'Armed' : 'Disarmed') : 'Offline · disarmed';
   el('output').textContent = state.keyboard_enabled ? 'Keyboard output enabled' : 'Dry run · no keys will be sent';
   el('pending').textContent = state.pending ? 'Waiting for device acknowledgement…' : '';
-  el('arm').disabled = el('disarm').disabled = !state.online;
+  el('arm').disabled = el('disarm').disabled = !token || !state.online;
+  el('save').disabled = !token;
   el('empty').hidden = state.history.length > 0;
   el('history').replaceChildren(...state.history.map(item => {
     const row = document.createElement('li');
@@ -17,23 +18,35 @@ function render(state) {
   }));
 }
 async function post(path, body) {
+  const requestToken = token;
+  if (!requestToken) return;
   try {
-    const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json', 'X-MotionCue-Token':token}, body:JSON.stringify(body)});
+    const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json', 'X-MotionCue-Token':requestToken}, body:JSON.stringify(body)});
     const data = await response.json();
+    if (requestToken !== token) return;
     if (!response.ok) throw new Error(data.error);
     el('error').textContent = ''; render(data);
-  } catch (error) { el('error').textContent = error.message; }
+  } catch (error) { if (requestToken === token) el('error').textContent = error.message; }
 }
 async function start() {
-  const state = await (await fetch('/api/state')).json(); token = state.token;
+  const state = await (await fetch('/api/state')).json();
   for (const gesture of ['swipe_left','swipe_right']) {
     for (const key of state.keys) el(gesture).add(new Option(key, key));
     el(gesture).value = state.mappings[gesture];
   }
   render(state);
   const stream = new EventSource('/api/stream');
-  stream.onmessage = event => { render(JSON.parse(event.data)); };
-  stream.onerror = () => { el('error').textContent = 'Host connection lost. Reconnecting…'; el('arm').disabled = el('disarm').disabled = true; el('mode').textContent = 'Host offline'; };
+  stream.onmessage = event => {
+    const state = JSON.parse(event.data);
+    if (state.token) token = state.token;
+    render(state);
+  };
+  stream.onerror = () => {
+    token = undefined;
+    el('error').textContent = 'Host connection lost. Reconnecting…';
+    el('arm').disabled = el('disarm').disabled = el('save').disabled = true;
+    el('mode').textContent = 'Host offline';
+  };
 }
 el('arm').onclick = () => post('/api/mode', {armed:true});
 el('disarm').onclick = () => post('/api/mode', {armed:false});

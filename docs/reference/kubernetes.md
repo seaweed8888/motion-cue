@@ -65,17 +65,19 @@ kubectl apply -f monitoring/deploy/broker.yaml
 Create a private `config.json` outside the repository:
 
 ```json
-{"role":"backend","device_id":"controller01","broker":"motioncue-broker","port":1883,"username":"backend","password":"YOUR_PASSWORD","web_bind":"0.0.0.0","web_port":8765}
+{"role":"backend","device_id":"controller01","broker":"motioncue-broker","port":1883,"username":"backend","password":"YOUR_PASSWORD","web_bind":"127.0.0.1","web_port":8765}
 ```
 
 ```powershell
 kubectl create secret generic motioncue-backend --from-file=config.json
 kubectl apply -f monitoring/deploy/backend.yaml
-kubectl port-forward service/motioncue-backend 8765:8765
+kubectl port-forward --address 127.0.0.1 deployment/motioncue-backend 8765:8765
 ```
 
-Open http://127.0.0.1:8765. HTTP Host validation and mutation tokens stay enabled.
-Use localhost port forwarding; this deployment does not expose a public dashboard.
+Open http://127.0.0.1:8765. The dashboard listens on loopback inside its pod and
+has no Service. Kubernetes [controls who can port-forward](https://kubernetes.io/docs/tasks/access-application-cluster/port-forward-access-application-cluster/#authorization-and-security-considerations).
+For an existing deployment, update the config Secret to use loopback, rebuild and
+roll out the backend image, and remove the old `motioncue-backend` Service.
 In another terminal, forward the broker:
 
 ```powershell
@@ -100,8 +102,8 @@ unattended hardware recovery testing.
 Device/agent offline status is displayed instead of making the dashboard
 unavailable. See the [Kubernetes probe documentation](https://kubernetes.io/docs/concepts/workloads/pods/probes/).
 
-Delete the backend pod and verify its replacement recovers state while Windows
-continues processing gestures. Restart the broker and restore its port forward;
+Delete the backend pod, restart its port forward, and verify the dashboard
+recovers state while Windows continues processing gestures. Restart the broker and restore its port forward;
 verify the agent/device reconnect disarmed and old events produce no keys.
 These hardware checks have not been performed.
 

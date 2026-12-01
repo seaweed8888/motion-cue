@@ -33,8 +33,8 @@ stays separate so live testing does not advance slides or send accidental keys.
 - Receive calibrated six-channel IMU samples through a local MQTT broker.
 - Load trusted local `.pkl` training artifacts from `models/` and run inference
   on the laptop. Remember the selected model and inference thresholds.
-- Enter a user/session, choose a gesture label, record a take, then stop and
-  save or discard it. Save training-compatible JSON under `data/raw/`.
+- Enter a user, choose a gesture label, and record a take. After stopping,
+  name the session and save the take under `data/<session>/raw/`, or discard it.
 - The CLI collector also supports V to start, C to stop, S to save, X to
   discard, and Q to quit, with live raw-sample counts.
 - Keep recordings from the same user/session together in training splits.

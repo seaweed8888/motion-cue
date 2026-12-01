@@ -1,7 +1,5 @@
-"""Manual MQTT fixture, not an IMU/classifier. Run only with host dry-run first."""
-import argparse
+"""MQTT device fixture for integration tests."""
 import json
-from pathlib import Path
 import threading
 import time
 import uuid
@@ -78,21 +76,3 @@ class Simulator:
     def close(self):
         self.client.disconnect()
         self.client.loop_stop()
-
-
-def main():
-    parser=argparse.ArgumentParser()
-    parser.add_argument("--config",default="monitoring/config.example.json")
-    args=parser.parse_args()
-    sim=Simulator(json.loads(Path(args.config).read_text()))
-    sim.start()
-    try:
-        print("MANUAL FIXTURE: type twist, swipe_left, swipe_right, other; Ctrl+C exits")
-        while True:
-            label=input("> ").strip()
-            if label in ("twist","swipe_left","swipe_right","other"):sim.gesture(label)
-    except (KeyboardInterrupt,EOFError):pass
-    finally:sim.close()
-
-
-if __name__=="__main__":main()

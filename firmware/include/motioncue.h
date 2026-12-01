@@ -9,7 +9,7 @@ namespace motioncue {
 struct Sample { float t; std::array<float,6> axis; };
 using Features = std::array<float,55>;
 Features features(const std::vector<Sample>& samples);
-enum class MotionState { IDLE, CAPTURING, CLASSIFYING, WAIT_FOR_IDLE };
+enum class MotionState { IDLE, CAPTURING, WAIT_FOR_IDLE };
 class Segmenter {
 public:
     // Use the acquisition rate; gaps over 2.5 sample intervals reset capture.

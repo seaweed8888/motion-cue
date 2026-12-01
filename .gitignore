@@ -9,9 +9,10 @@ firmware/sdkconfig.old
 *.log
 monitoring/config.json
 firmware/include/config.h
-data/raw/*
-data/processed/*
-models/**/*.pkl
+data/**/raw/
+data/**/processed/
+models/*/
+models/*.pkl
 /graphify-out/
 .impeccable/
 .vscode/
