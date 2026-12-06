@@ -8,10 +8,10 @@
 <text x="225" y="108" font-size="14">I2C →</text>
 <text x="390" y="95" font-size="18">ESP32-S3 firmware</text><text x="390" y="121" font-size="13">100 Hz sampling · gyro calibration</text><text x="390" y="143" font-size="13">Gesture core + session watchdog</text>
 <text x="565" y="104" font-size="13">USB ⇄</text><text x="565" y="125" font-size="12">JSON</text>
-<text x="835" y="95" font-size="18">Windows studio</text><text x="835" y="121" font-size="13">Motion display · recording · local inference · 67 effect</text><text x="835" y="143" font-size="13">No keyboard injection</text>
+<text x="835" y="95" font-size="18">Windows studio</text><text x="835" y="121" font-size="13">Motion display · recording · local inference · 67 effect</text><text x="835" y="143" font-size="13">Presentation toggle → Windows keys</text>
 <text x="390" y="240" font-size="18">Training CLI</text><text x="390" y="266" font-size="13">Segment → 55 features → forest</text>
 <text x="390" y="191" font-size="13">↑ Export header; rebuild + flash</text><text x="790" y="245" font-size="14">← Saved recordings / model loading →</text>
 <text x="150" y="361" font-size="16">Separate MQTT source</text><text x="150" y="384" font-size="12">Manual fixture / custom publisher</text><text x="310" y="372">⇄</text><text x="440" y="372" font-size="17">MQTT broker</text><text x="565" y="372">⇄</text>
-<text x="835" y="359" font-size="17">Browser host + optional passive backend</text><text x="835" y="384" font-size="13">Armed swipe → Windows key; 67 → page effect</text>
+<text x="835" y="359" font-size="17">Optional browser host</text><text x="835" y="384" font-size="13">Armed swipe → Windows key; 67 → page effect</text>
 <text x="550" y="425" font-size="13">Current board transport is USB only · real dataset/model and physical validation pending</text>
 </g></svg>

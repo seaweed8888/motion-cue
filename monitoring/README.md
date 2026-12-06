@@ -25,7 +25,7 @@ configured broker; automatic startup never replaces those with an anonymous serv
 The requirements use PySide6-Essentials, which includes Qt Widgets without the
 unused Qt add-ons and web engine.
 
-The native studio never injects keys. Esc leaves fullscreen and F11 toggles it.
+The native studio injects keys only when Presentation mode is enabled on the right. Esc leaves fullscreen and F11 toggles it.
 Selected model, inference thresholds, recording user and last session name are
 remembered locally. On a shared laptop, launch `python -m monitoring.dashboard
 --user partner1` to set the recording user. Without `--user`, the studio uses
@@ -100,7 +100,7 @@ to replay these windows.
 
 ### Browser presentation host (MQTT)
 
-The browser host has no `--serial` option and does not consume the USB studio’s
+The browser host supports `--serial COM5` and does not consume the USB studio’s
 local predictions. Current firmware does not publish MQTT; use an MQTT-capable
 source or the manual fixture to exercise this path.
 
@@ -117,7 +117,7 @@ and give the device write access to its status/events/telemetry and read access
 to its control topic. Give the host the inverse rights. Keep passwords in ignored
 config files. TLS is supported with the system CA store (`tls: true`).
 
-The optional browser dashboard (`python -m monitoring.app`) requires a separate
+In MQTT mode, the optional browser dashboard (`python -m monitoring.app`) requires a separate
 MQTT broker and binds its HTTP server only to 127.0.0.1,
 uses same-origin request tokens for mutations,
 and streams bounded history through SSE. No remote hosting or database.

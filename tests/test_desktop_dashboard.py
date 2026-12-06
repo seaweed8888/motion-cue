@@ -214,11 +214,25 @@ def test_dashboard_reviews_and_saves_only_hard_example_mismatches(app, settings,
         window.close()
 
 
-def test_enabled_keyboard_is_refused(app, settings):
-    keyboard = Keyboard()
-    keyboard.enabled = True
-    with pytest.raises(ValueError, match="keyboard output disabled"):
-        dashboard.Dashboard(Router("test", keyboard), settings=settings)
+def test_presentation_toggle_starts_off_and_resets_session(app, settings):
+    router = Router("test", Keyboard())
+    window = dashboard.Dashboard(router, settings=settings)
+    try:
+        assert not router.keyboard.enabled
+        router.connection(True)
+        old_session = router.session
+        window.refresh()
+        window.presentation.setChecked(True)
+        assert router.keyboard.enabled and router.session != old_session
+        assert not router.armed
+        window.presentation.setChecked(False)
+        assert not router.keyboard.enabled
+        window.presentation.setChecked(True)
+        router.connection(False)
+        window.refresh()
+        assert not router.keyboard.enabled and not window.presentation.isChecked()
+    finally:
+        window.close()
 
 
 def test_tilt_trail_fades_and_clears_on_disconnect(app):

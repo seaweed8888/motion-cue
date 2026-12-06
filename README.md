@@ -13,6 +13,19 @@ This checkout contains a synthetic recording for
 pipeline checks. A real dataset, trained gesture model, and measured accuracy
 are still pending.
 
+## Present over USB
+
+Run `python main.py` on Windows after installing `monitoring/requirements.txt`.
+Use `python main.py --serial COM5` if automatic port detection cannot choose your board.
+Turn on **Presentation mode** at the top right, focus PowerPoint or your slideshow,
+and twist to arm. Left/right swipes send arrow keys; twist again to disarm.
+The toggle starts off and turns off on disconnect, recording or closing the dashboard.
+Close other serial apps before launching.
+
+Presentation controls use firmware gesture events. Export and flash a trained model;
+the checked-in placeholder cannot recognize gestures. Selecting a laptop model in
+the studio does not replace the firmware model.
+
 ## Run the Windows studio
 
 From the repository root, using Python 3.13 in PowerShell:
@@ -29,8 +42,7 @@ With the flashed ESP32 connected, close the flash monitor and run
 Keep the IMU still for startup calibration. USB needs no MQTT broker.
 
 The native Qt studio shows live motion and telemetry health, records hard
-examples, and loads trusted local models for testing. It never sends presentation
-keys. In MQTT mode it starts a broker for a free, plain loopback MQTT endpoint or reuses an
+examples, and loads trusted local models for testing. Presentation mode enables Windows keys for armed firmware gestures. In MQTT mode it starts a broker for a free, plain loopback MQTT endpoint or reuses an
 existing broker. You can open the studio without hardware. Live motion and
 recording need calibrated samples over USB or
 [MQTT telemetry](docs/reference/mqtt-protocol.md).

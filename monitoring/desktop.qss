@@ -68,3 +68,9 @@ QWidget#sidebarContent[powered="true"] QPushButton:disabled, QWidget#sidebarCont
 QWidget#sidebarContent[powered="true"] QLineEdit:disabled, QWidget#sidebarContent[powered="true"] QComboBox:disabled { background: #DADDE2; color: #676E78; }
 QWidget#sidebarContent[powered="true"] QPushButton:focus { border-color: #FFFFFF; }
 QWidget#sidebarContent[powered="true"] QLineEdit:focus, QWidget#sidebarContent[powered="true"] QComboBox:focus, QWidget#sidebarContent[powered="true"] QDoubleSpinBox:focus { border-color: #6E2210; }
+
+QPushButton#presentationToggle { border: none; outline: none; background: #E5E6E9; color: #252629; border-radius: 16px; padding: 12px; }
+QPushButton#presentationToggle:checked { background: #C43E1C; color: white; }
+QPushButton#presentationToggle:focus { border: none; outline: none; background: #D7D9DE; }
+QPushButton#presentationToggle:checked:focus { background: #B7472A; }
+QPushButton#presentationToggle:disabled { background: #ECEDEF; color: #676B72; }

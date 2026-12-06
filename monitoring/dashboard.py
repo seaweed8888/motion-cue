@@ -163,8 +163,7 @@ class Dashboard(QWidget):
 
     def __init__(self, router, monitor=None, settings=None, *, user=None):
         super().__init__()
-        if router.keyboard.enabled:
-            raise ValueError("The live testing dashboard requires keyboard output disabled")
+        router.keyboard.enabled = False
         self.router = router
         self.monitor = monitor or LiveMonitor(router.device_id)
         self.six_seven = SixSevenOverlay(self)
@@ -314,6 +313,14 @@ class Dashboard(QWidget):
         body.addWidget(middle, 1)
         right, right_layout = self.panel("health", 292)
         body.addWidget(right)
+        self.presentation = QPushButton("Presentation mode · Off")
+        self.presentation.setObjectName("presentationToggle")
+        self.presentation.setCheckable(True)
+        self.presentation.setAccessibleName("Enable presentation keyboard injection")
+        self.presentation.setToolTip("Enable, focus your slideshow, then twist to arm. Requires a trained firmware model.")
+        self.presentation.toggled.connect(self.toggle_presentation)
+        right_layout.addWidget(self.presentation)
+        self.divider(right_layout)
         right_layout.addWidget(text_label("Connection & health", "section"))
         right_layout.addWidget(text_label(router.device_id, "muted"))
         self.metrics = {}
@@ -577,6 +584,7 @@ class Dashboard(QWidget):
     def start_recording(self):
         if self.active_session is None:
             return
+        self.presentation.setChecked(False)
         try:
             self.monitor.start_recording(self.recording_user, self.active_session, self.record_label.currentData(),
                                          mode=self.collection_mode.currentData())
@@ -616,6 +624,9 @@ class Dashboard(QWidget):
 
     def refresh(self):
         host, live = self.router.snapshot(), self.monitor.snapshot()
+        if self.presentation.isChecked() and (not host["broker"] or live["recording_state"] != "idle"):
+            self.presentation.setChecked(False)
+        self.presentation.setEnabled(sys.platform == "win32" and host["broker"] and live["recording_state"] == "idle")
         if not host["broker"] and live["online"]:
             self.monitor.disconnected()
             live = self.monitor.snapshot()
@@ -723,6 +734,12 @@ class Dashboard(QWidget):
         self.fullscreen_button.setText("Exit fullscreen" if self.isFullScreen() else "Fullscreen")
         style_state(self.fullscreen_button, "active", self.isFullScreen())
 
+    def toggle_presentation(self, enabled):
+        with self.router.lock:
+            self.router.keyboard = Keyboard(enabled)
+            self.router.reset()
+        self.presentation.setText("Presentation mode · On" if enabled else "Presentation mode · Off")
+
     def toggle_fullscreen(self):
         if self.isFullScreen():
             self.leave_fullscreen()
@@ -760,6 +777,7 @@ class Dashboard(QWidget):
                 return
             else:
                 self.monitor.discard_recording()
+        self.presentation.setChecked(False)
         self.timer.stop()
         self.six_seven.hide()
         self.tilt.animation.stop()

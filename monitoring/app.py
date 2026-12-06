@@ -87,26 +87,35 @@ def make_handler(router):
     return Handler
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="monitoring/config.example.json")
     parser.add_argument("--enable-keyboard", action="store_true")
-    args = parser.parse_args()
+    parser.add_argument("--serial", nargs="?", const="auto", help="USB port, or auto-detect")
+    parser.add_argument("--dry-run", action="store_true", help="Show gestures without sending keys")
+    args = parser.parse_args(argv)
     config = json.loads(Path(args.config).read_text())
     bind = config.get("web_bind", "127.0.0.1")
     if bind != "127.0.0.1":
         parser.error("Dashboard HTTP must bind to 127.0.0.1; use local port forwarding")
-    router = Router(config["device_id"], Keyboard(args.enable_keyboard))
-    listener = Listener(config, router)
-    threading.Thread(target=listener.run, daemon=True).start()
+    router = Router(config["device_id"], Keyboard(args.enable_keyboard and not args.dry_run))
+    if args.serial:
+        from .serial_listener import SerialListener
+        from .live import LiveMonitor
+        listener = SerialListener(args.serial, router, LiveMonitor(config["device_id"]))
+    else:
+        listener = Listener(config, router)
     server = ThreadingHTTPServer((bind, config.get("web_port", 8765)), make_handler(router))
-    print(f"Dashboard: http://127.0.0.1:{server.server_port} (keyboard {'ON' if args.enable_keyboard else 'dry-run'})")
+    worker = threading.Thread(target=listener.run, daemon=True)
+    worker.start()
+    print(f"Dashboard: http://127.0.0.1:{server.server_port} (keyboard {'ON' if router.keyboard.enabled else 'dry-run'})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         listener.close()
+        worker.join(timeout=3)
         server.server_close()
 
 

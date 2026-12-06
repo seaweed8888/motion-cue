@@ -23,8 +23,7 @@ and twist, with an other/unknown movement class and optional `67` class. Twist
 controls armed mode; accepted swipes navigate presentations through mapped
 Windows keys. `67` produces a brief visual effect without a key press.
 
-The studio supports development and evaluation. Presentation keyboard output
-stays separate so live testing does not advance slides or send accidental keys.
+The studio supports development and evaluation. Presentation keyboard output is enabled explicitly with the right-side toggle and starts off.
 
 ## Operating Context
 
@@ -95,7 +94,7 @@ clear tonal layering and an elevated finish, while preserving the orange palette
 
 ## Product Principles
 
-- Keep model experimentation separate from presentation-key output.
+- Turn presentation-key output off during recording.
 - Show real device/model state; distinguish missing readings and synthetic fixtures.
 - Preserve recordings, labels and session boundaries throughout the training flow.
 - Keep the primary jobs accessible: inspect movement, test a model, collect a take.
