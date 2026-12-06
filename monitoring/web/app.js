@@ -1,7 +1,24 @@
 let token;
 let requestError = '';
+let lastEffect;
+let effectTimer;
 const el = id => document.getElementById(id);
 function render(state) {
+  const event = state.history[0];
+  const effectId = event ? `${event.seq}:${event.time}` : null;
+  if (lastEffect !== undefined && effectId !== lastEffect && event?.gesture === '67' && event.outcome === 'effect') {
+    const image = el('six-seven');
+    image.hidden = false;
+    image.getAnimations({subtree: true}).forEach(animation => animation.cancel());
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!reduced) [...image.children].forEach((digit, index) => digit.animate(
+      Array.from({length: 65}, (_, step) => ({
+        transform: `translateY(${(index ? -1 : 1) * 36 * Math.sin(step * Math.PI / 8)}px)`
+      })), {duration: 800}));
+    clearTimeout(effectTimer);
+    effectTimer = setTimeout(() => { image.hidden = true; }, 800);
+  }
+  lastEffect = effectId;
   el('connection').textContent = state.error ? 'MQTT stopped' : state.online ? 'Controller connected' : state.broker ? 'Broker connected · waiting for controller' : 'Broker offline';
   el('error').textContent = requestError || state.mode_error || state.error || '';
   el('mode').textContent = state.online ? (state.armed ? 'Armed' : 'Disarmed') : 'Offline · disarmed';

@@ -34,6 +34,16 @@ def test_twist_swipe_duplicate_disarm(live):
     assert k.keys == ["Right"]
 
 
+def test_67_effect_obeys_arming_and_never_sends_keys(live):
+    router, base, now, keyboard = live
+    assert router.receive("events", dict(base, seq=1, gesture="67")) == "suppressed"
+    router.receive("events", dict(base, seq=2, gesture="twist", armed=True))
+    event = dict(base, seq=3, gesture="67", armed=True)
+    assert router.receive("events", event) == "effect"
+    assert router.receive("events", event) == "duplicate"
+    assert not keyboard.keys
+
+
 def test_expired_retained_reconnect(live):
     r,b,now,k = live
     assert r.receive("events",dict(b,seq=1,gesture="twist",armed=True),True) == "invalid"

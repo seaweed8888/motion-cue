@@ -3,7 +3,8 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import pickle
-from tempfile import TemporaryDirectory
+import shutil
+from tempfile import TemporaryDirectory, mkdtemp
 from sklearn.metrics import classification_report, confusion_matrix
 from .features import extract
 from .preprocess import check_unique_events, read_event_sources
@@ -44,21 +45,43 @@ def main():
     truth = [e["label"] for e in rows]
     metrics = dict(split=args.split, synthetic=synthetic,
                    model_sha256=sha256(model_bytes).hexdigest(), event_sources=sources,
-                   holdout_verified=expected is not None, missing_detected_labels=sorted(set(range(4)) - set(truth)),
+                   holdout_verified=expected is not None, missing_detected_labels=sorted(set(map(int, artifact["model"].classes_)) - set(truth)),
                    segmentation=dict(complete=all(source["has_missed_annotations"] for source in sources),
                                      missed_annotation_count=len(misses), missed_annotations=misses),
-                   report=classification_report(truth, prediction, labels=list(range(4)), output_dict=True, zero_division=0),
-                   confusion_matrix=confusion_matrix(truth, prediction, labels=list(range(4))).tolist(),
+                   report=classification_report(truth, prediction, labels=list(artifact["model"].classes_), output_dict=True, zero_division=0),
+                   confusion_matrix=confusion_matrix(truth, prediction, labels=list(artifact["model"].classes_)).tolist(),
                    full_pipeline_metrics="Not measured: requires continuous real handling trials")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as temporary:
         staging = Path(temporary)
         save_confusion_matrix(truth, prediction, staging / "confusion_matrix.png",
-                              f"{'SYNTHETIC FIXTURE · ' if synthetic else ''}{args.split}")
+                              f"{'SYNTHETIC FIXTURE · ' if synthetic else ''}{args.split}",
+                              artifact["model"].classes_)
         (staging / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
         if args.overwrite and output.is_dir():
-            for name in ("confusion_matrix.png", "metrics.json"):
-                (staging / name).replace(output / name)
+            # Keep backups outside staging so a failed rollback cannot delete them.
+            backup = Path(mkdtemp(prefix=f".{output.name}-backup-", dir=output.parent))
+            installed = []
+            try:
+                for name in ("confusion_matrix.png", "metrics.json"):
+                    if (output / name).exists():
+                        shutil.copy2(output / name, backup / name)
+                for name in ("confusion_matrix.png", "metrics.json"):
+                    (staging / name).replace(output / name)
+                    installed.append(name)
+            except OSError:
+                try:
+                    for name in reversed(installed):
+                        if (backup / name).exists():
+                            (backup / name).replace(output / name)
+                        else:
+                            (output / name).unlink()
+                except OSError as exc:
+                    raise OSError(f"Could not restore evaluation; previous files retained in {backup}") from exc
+                shutil.rmtree(backup)
+                raise
+            else:
+                shutil.rmtree(backup)
         else:
             staging.rename(output)
 

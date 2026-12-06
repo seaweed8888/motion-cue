@@ -21,7 +21,11 @@ def parse_telemetry(doc, device_id, retained):
     if not isinstance(boot, str) or not boot:
         raise ValueError("Telemetry needs a boot ID")
     rate = sample_rate(doc)
-    return validate(doc["samples"]), dict(boot_id=boot, sample_rate_hz=rate, units=UNITS)
+    try:
+        samples = validate(doc["samples"])
+    except OverflowError as exc:
+        raise ValueError("Telemetry samples exceed the numeric range") from exc
+    return samples, dict(boot_id=boot, sample_rate_hz=rate, units=UNITS)
 
 
 def count_gaps(times, rate, previous=None):

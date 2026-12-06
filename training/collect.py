@@ -70,7 +70,7 @@ def main():
                 metadata.update(meta)
                 samples.extend(batch.tolist())
                 synthetic |= bool(doc.get("synthetic", False))
-            except (ValueError, KeyError, TypeError) as exc:
+            except (ValueError, KeyError, TypeError, RecursionError) as exc:
                 if not failures:
                     failures.append(str(exc))
 

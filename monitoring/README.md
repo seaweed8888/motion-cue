@@ -1,5 +1,13 @@
 # Windows host
 
+For the ESP32-S3 with Adafruit MPU6050 (SDA GPIO5 / SCL GPIO6), follow the
+[firmware wiring and flash guide](../firmware/README.md), install the requirements,
+then run `python -m monitoring.dashboard --serial COM5` with the board's port.
+`--serial` alone auto-detects a single supported adapter. Close the flash monitor,
+press RESET, and keep the IMU still for startup calibration. USB streams directly
+into the studio without a broker. It retries disconnections and invalidates
+interrupted recordings. Omit `--serial` to keep using MQTT.
+
 Install `monitoring/requirements.txt`, then run `python monitoring/dashboard.py`
 or `python -m monitoring.dashboard` from the repository root. This opens a native
 PySide6/Qt studio, maximized on launch with normal title-bar window controls.
@@ -57,25 +65,32 @@ configuration or connection are ignored. Results over two seconds old are ignore
 Display timing is best effort: device batching, MQTT, OS scheduling and display
 refresh add latency beyond the desktop timer.
 
+### Data collection
+
+Choose **Pre-model Data** to record without a model, using the same raw format
+as `training.collect`: metadata, samples, synthetic flag, and empty boundaries.
+Start a session, Record, Stop, then Save take. Files go to
+`data/<session>/raw/recording-<id>.json`. Add labeled boundaries before preprocessing.
+Captures stop after 300 seconds; gaps or disconnects invalidate the take.
+
 ### Hard example mining
 
-Load a model, then use the **Hard Example Mining** panel.
+Load a model, then choose **Hard Example Mining** in **Data collection**.
 Enter a session name, click **Start session**, then press **V** to record one
 gesture. Start still,
 let the controller settle after the gesture, and press **C** to stop. The studio
 prefills the prediction from live inference on the exact window it classified.
 
-Review the **Actual label** and the prefilled **Inferred label**. Both can be
-edited. **S** saves a mismatch, **X** discards the take, and **Q** closes the
+Review the **Actual label** against the read-only **Inferred label**. Only the
+actual label can be edited. **S** saves a mismatch, **X** discards the take, and **Q** closes the
 studio. The session field keeps ordinary typing. Matching labels leave Save
-disabled. Use the [terminal collector](../training/README.md) for representative
-baseline recordings.
+disabled. Use **Pre-model Data** for baseline recordings.
 
 Use **End session** when finished. The episode list appears after the first save
 or when reopening a session with saved episodes. It scrolls by wheel or keyboard.
 If a save fails, the take stays open for a retry. A requested close waits for an
-in-progress save. The device must publish calibrated SI-unit batches to
-`motioncue/<device_id>/telemetry`; hardware publishing is still pending.
+in-progress save. The device must supply calibrated SI-unit batches over USB or,
+for MQTT sources, publish them to `motioncue/<device_id>/telemetry`.
 
 Each saved mismatch goes into `data/<session>/processed/hard_examples/` as a
 separate JSON file containing the detected window, reviewed labels, and the
@@ -109,3 +124,16 @@ Test with the manual simulator before enabling keys. Never count manual fixture
 events as recognized gestures. Focus the slideshow before actual use.
 
 For the optional split Windows-agent/Kubernetes backend, see [deployment guide](../docs/reference/kubernetes.md). The one-host rule applies to control agents; backend-role monitors are passive.
+# 67 gesture effect
+
+Label ID 4 is `67`. Record reviewed examples of the gesture, include it in each
+training/validation/test split, and train a new five-class model. Existing
+four-class models still load but cannot recognize `67`.
+
+In the desktop studio, a confident `67` prediction briefly displays a transparent
+PNG of light-blue Arial Bold “6 7” at screen center and shakes it for 800 ms.
+It does not take focus or send keys. Windows animation preferences are respected.
+Armed device events also trigger the effect; the browser host displays it inside
+its page and respects reduced-motion preferences. Export and flash the new model
+and firmware to recognize the gesture on the controller.
+

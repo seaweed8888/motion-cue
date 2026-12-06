@@ -204,7 +204,10 @@ Evaluate the refined model on validation before final test evaluation. More
 trees increase firmware size and inference cost; check export and device limits
 before deploying. Warm start does not guarantee better accuracy.
 
-Labels are 0 other, 1 swipe left, 2 swipe right, and 3 twist.
+Labels are 0 other, 1 swipe left, 2 swipe right, 3 twist, and 4 `67`.
+Existing four-class datasets and models remain supported. To recognize `67`,
+record and label real examples in every split, then train a fresh five-class
+baseline and export it. Adding the label does not retrain existing models.
 The default forest has 20 trees at depth 5. emlearn
 uses float features and soft voting with 8-bit leaves; native tests verify scores
 and clear-winner labels. Near ties/rejection boundaries require real-data checks.

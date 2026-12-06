@@ -7,6 +7,29 @@ from monitoring.mqtt_listener import Listener
 from .test_event_routing import Keyboard, live
 from types import SimpleNamespace
 import json
+from monitoring.live import LiveMonitor
+from .test_live import telemetry
+
+
+@pytest.mark.parametrize("malformed", ["overflow", "nesting"])
+def test_bad_packet_invalidates_capture_and_next_packet_is_received(malformed):
+    monitor = LiveMonitor("test")
+    listener = Listener({"broker": "localhost"}, Router("test", Keyboard()), telemetry=monitor.receive)
+    def receive(payload):
+        listener.on_message(None, None, SimpleNamespace(
+            topic="motioncue/test/telemetry", payload=payload, retain=False))
+    receive(json.dumps(telemetry()).encode())
+    monitor.start_recording("user", "session", 0, mode="pre")
+    if malformed == "overflow":
+        doc = telemetry()
+        doc["samples"][0][1] = 10**400
+        payload = json.dumps(doc).encode()
+    else:
+        payload = b"[" * 4000 + b"0" + b"]" * 4000
+    receive(payload)
+    assert monitor.invalid == 1 and monitor.recording["error"]
+    receive(json.dumps(telemetry(samples=[[t, 0, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)])).encode())
+    assert monitor.connected and monitor.total == 6
 
 
 @pytest.mark.parametrize("settings", [

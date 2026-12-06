@@ -38,9 +38,10 @@ def split_events(events, splits, *, coverage=("train", "validation", "test")):
         if name != "train" and event.get("augmented"):
             raise ValueError(f"Augmented recording {recording} cannot enter the {name} split")
         result[name].append(event)
+    expected = set(range(5 if any(e["label"] == 4 for e in events) else 4))
     for name in coverage:
-        if set(e["label"] for e in result[name]) != set(range(4)):
-            raise ValueError(f"{name} needs all four classes")
+        if set(e["label"] for e in result[name]) != expected:
+            raise ValueError(f"{name} needs all {len(expected)} classes")
     users = {e["user_id"] for e in events}
     if any({e["user_id"] for e in result[name]} != users for name in coverage):
         raise ValueError("Every split must include each user")
@@ -76,7 +77,7 @@ def load_model(path, splits, fingerprints=None):
     if (artifact["feature_version"] != FEATURE_VERSION
             or not isinstance(model, RandomForestClassifier)
             or model.n_features_in_ != FEATURE_COUNT
-            or not np.array_equal(model.classes_, np.arange(4))):
+            or list(model.classes_) not in ([0, 1, 2, 3], [0, 1, 2, 3, 4])):
         raise ValueError("Incompatible model features or classes")
     if (any(set(splits[k]) != set(artifact["splits"][k]) for k in ("validation", "test"))
             or not set(artifact["splits"]["train"]) <= set(splits["train"])):
@@ -97,7 +98,7 @@ def tune_new_sample_weight(model, x, y, new_samples, validation_x, validation_y,
         sample_weight = None if weight == 1.0 else np.where(new_samples, weight, 1.0)
         candidate = deepcopy(model).fit(x, y, sample_weight=sample_weight)
         predictions = predict_labels(candidate, validation_x, threshold)
-        score = f1_score(validation_y, predictions, labels=list(range(4)), average="macro", zero_division=0)
+        score = f1_score(validation_y, predictions, labels=list(candidate.classes_), average="macro", zero_division=0)
         scores[str(weight)] = float(score)
         if score > best_score:
             best_model, best_score, best_weight = candidate, score, weight
@@ -201,8 +202,8 @@ def main():
         for event in extra:
             if session_key(event) not in splits["train"]:
                 raise ValueError("Hard examples must belong to training sessions")
-            if event["label"] not in range(4):
-                raise ValueError("Hard examples need a reviewed label from 0 to 3")
+            if event["label"] not in range(5):
+                raise ValueError("Hard examples need a reviewed label from 0 to 4")
         events += extra
     synthetic_data = any(e.get("synthetic") for e in (*events, *misses))
     if synthetic_data and not args.allow_synthetic:

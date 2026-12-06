@@ -3,6 +3,8 @@ from collections import deque
 from hashlib import sha256
 import json
 import math
+import os
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 import pickle
 import threading
@@ -16,7 +18,7 @@ from training.session_paths import session_name
 from training.telemetry import count_gaps, parse_telemetry
 
 ROOT = Path(__file__).resolve().parents[1]
-LABELS = {"0": "other", "1": "swipe_left", "2": "swipe_right", "3": "twist"}
+LABELS = json.loads((ROOT / "shared" / "labels.json").read_text(encoding="utf-8"))
 
 
 class ModelApprovalRequired(ValueError):
@@ -27,7 +29,7 @@ class ModelApprovalRequired(ValueError):
 
 def gesture_scores(model, window):
     scores = np.asarray(model.predict_proba([extract(window)])[0])
-    if (scores.shape != (4,) or not np.isfinite(scores).all()
+    if (scores.shape not in ((4,), (5,)) or not np.isfinite(scores).all()
             or np.any(scores < 0) or np.any(scores > 1)):
         raise ValueError("Model returned invalid class scores")
     return scores
@@ -106,8 +108,8 @@ class LiveMonitor:
         artifact = pickle.loads(payload)
         model = artifact["model"]
         if (artifact["feature_version"] != FEATURE_VERSION or model.n_features_in_ != FEATURE_COUNT
-                or list(model.classes_) != [0, 1, 2, 3]):
-            raise ValueError("Model must use feature version 1, 55 features and all four gesture classes")
+                or list(model.classes_) not in ([0, 1, 2, 3], [0, 1, 2, 3, 4])):
+            raise ValueError("Model must use feature version 1, 55 features and gesture classes 0-3 or 0-4")
         threshold = float(artifact["threshold"])
         if not 0 <= threshold <= 1:
             raise ValueError("Invalid model rejection threshold")
@@ -181,6 +183,8 @@ class LiveMonitor:
                     if record["sample_count"] == 0:
                         record["first_t"] = float(batch[0, 0])
                     record["synthetic"] |= bool(doc.get("synthetic", False))
+                    if record["mode"] == "pre":
+                        record["samples"].extend(batch.tolist())
                     record["sample_count"] += len(batch)
                     if self.clock()-record["started"] >= 300 or record["sample_count"] >= 300000:
                         record["state"] = "review"
@@ -195,7 +199,7 @@ class LiveMonitor:
                             self.inference_skips += 1
                             self._drop_pending()
                         observation = None
-                        if (record is not None and record["generation"] == self._generation
+                        if (record is not None and record["mode"] == "mining" and record["generation"] == self._generation
                                 and self.segmenter.started >= record["first_t"] and len(record["windows"]) < 2):
                             observation = dict(window=window, ready=threading.Event())
                             record["windows"].append(observation)
@@ -292,13 +296,7 @@ class LiveMonitor:
             x, y = self._position*fade
             return float(x), float(y), online
 
-    def pose(self):
-        """Small snapshot for the display clock, independent of inference and health formatting."""
-        with self.lock:
-            online = self.connected and self.last_seen is not None and self.clock()-self.last_seen <= 1.5
-            return self.roll, self.pitch, online
-
-    def start_recording(self, user, session, label):
+    def start_recording(self, user, session, label, mode="mining"):
         with self.lock:
             if self.recording is not None:
                 raise ValueError("Save or discard the current recording first")
@@ -306,10 +304,13 @@ class LiveMonitor:
                 raise ValueError("Enter a user and gesture label")
             if not self.connected or self.last_seen is None or self.clock()-self.last_seen > 1.5:
                 raise ValueError("Connect a device publishing live telemetry first")
-            if self.model is None:
+            if mode not in ("pre", "mining"):
+                raise ValueError("Invalid collection mode")
+            if mode == "mining" and self.model is None:
                 raise ValueError("Load a model before mining hard examples")
             self.recording = dict(state="recording", user_id=user.strip(), session_id=session_name(session),
-                                  sample_count=0, windows=[], error="", synthetic=self.synthetic_model,
+                                  sample_count=0, windows=[], samples=[], mode=mode, error="",
+                                  metadata=dict(self.metadata), synthetic=self.synthetic_model if mode == "mining" else False,
                                   started=self.clock(), generation=self._generation,
                                   threshold=self.threshold, source_model=str(self.model_path))
 
@@ -343,6 +344,38 @@ class LiveMonitor:
             record["review"] = review
         return review["prediction"]
 
+    def save_pre_model(self, directory=None):
+        with self.lock:
+            record = self.recording
+            if not record or record["mode"] != "pre" or record["state"] != "review":
+                raise ValueError("Stop a pre-model take before saving")
+            if record["error"]:
+                raise ValueError(record["error"])
+            if len(record["samples"]) < 3:
+                raise ValueError("Record at least three samples")
+            samples = record["samples"]
+            identifier = uuid.uuid4().hex
+            doc = dict(record["metadata"], user_id=record["user_id"], session_id=record["session_id"],
+                       recording_id=identifier, synthetic=record["synthetic"], samples=samples,
+                       boundaries=[])
+        directory = Path(directory) if directory is not None else ROOT / "data" / record["session_id"] / "raw"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"recording-{identifier}.json"
+        temporary = NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, suffix=".partial", delete=False)
+        try:
+            with temporary as stream:
+                json.dump(doc, stream)
+            if os.name == "nt":
+                os.rename(temporary.name, path)
+            else:
+                os.link(temporary.name, path)
+        finally:
+            Path(temporary.name).unlink(missing_ok=True)
+        with self.lock:
+            if self.recording is record:
+                self.recording = None
+        return path
+
     def save_hard_example(self, directory=None, *, session=None, actual_label, inferred_label):
         with self.lock:
             record = self.recording
@@ -355,6 +388,8 @@ class LiveMonitor:
             if str(actual_label) not in LABELS or str(inferred_label) not in LABELS:
                 raise ValueError("Select the actual and inferred labels")
             actual_label, inferred_label = int(actual_label), int(inferred_label)
+            if inferred_label != record["review"]["prediction"]:
+                raise ValueError("Inferred label must match the model prediction")
             if actual_label == inferred_label:
                 raise ValueError("Only mismatches are saved in mining mode")
             name = session_name(session if session is not None else record["session_id"])
@@ -395,7 +430,7 @@ class LiveMonitor:
                         latest=self.latest, total=self.total, gaps=self.gaps, invalid=self.invalid,
                         inference_skips=self.inference_skips,
                         error=self.error or self._inference_error, prediction=self.prediction if online and self.clock()-self.predicted_at < 2 else "Idle",
-                        confidence=self.confidence, history=list(self.history),
+                        confidence=self.confidence, predicted_at=self.predicted_at, history=list(self.history),
                         recording_state=record["state"] if record else "idle",
                         recording_count=record["sample_count"] if record else 0,
                         recording_error=record["error"] if record else "")

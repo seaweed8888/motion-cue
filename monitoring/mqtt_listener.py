@@ -66,7 +66,7 @@ class Listener:
                 self.telemetry(msg, message.retain)
             else:
                 self.router.receive(kind, msg, message.retain)
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError, RecursionError):
             if kind == "telemetry" and self.telemetry is not None:
                 self.telemetry(None, message.retain)
             return

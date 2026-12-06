@@ -159,6 +159,32 @@ def test_validation_tunes_new_session_weights_and_augmentation_strength(dataset,
     assert model_path.read_bytes() == parent_bytes
 
 
+def test_mining_write_failure_allows_retry(dataset, tmp_path, monkeypatch):
+    events_path, splits_path, model_path = dataset
+    output = tmp_path / "hard_examples.json"
+    monkeypatch.setattr(sys, "argv", ["mine", str(model_path), str(events_path),
+                                     str(splits_path), "--allow-synthetic"])
+    existing = set(tmp_path.iterdir())
+    original_dump = json.dump
+
+    def fail_write(doc, stream, **kwargs):
+        stream.write("[")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(json, "dump", fail_write)
+    with pytest.raises(OSError, match="disk full"):
+        mine_hard_examples.main()
+    assert set(tmp_path.iterdir()) == existing
+    monkeypatch.setattr(json, "dump", original_dump)
+    mine_hard_examples.main()
+    saved = output.read_bytes()
+    assert len(json.loads(saved)) == 4
+    with pytest.raises(FileExistsError):
+        mine_hard_examples.main()
+    assert output.read_bytes() == saved
+    assert set(tmp_path.iterdir()) == existing | {output}
+
+
 def test_training_publishes_variants_only_after_comparison_plot_succeeds(dataset, tmp_path, monkeypatch):
     events_path, splits_path, _ = dataset
     output = tmp_path / "retry"

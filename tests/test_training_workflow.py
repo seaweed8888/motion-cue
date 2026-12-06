@@ -10,6 +10,33 @@ from training import train, evaluate, export_model, preprocess
 from training.augment import augment
 
 
+def test_evaluation_keeps_67_when_every_annotation_is_missed(tmp_path, monkeypatch):
+    import matplotlib.pyplot as plt
+    window = json.loads(Path("tests/fixtures/window.json").read_text())
+    splits = {name: [f"one/{name}"] for name in ("train", "validation", "test")}
+    events = [dict(user_id="one", session_id="test", recording_id=f"test-{label}",
+                   label=label, samples=window) for label in range(4)]
+    misses = [dict(user_id="one", session_id="test", recording_id="missed-67",
+                   label=4, start=0, end=1)]
+    model = RandomForestClassifier(n_estimators=1, random_state=1).fit(np.zeros((5, 55)), np.arange(5))
+    model_path, events_path = tmp_path / "model.pkl", tmp_path / "events.json"
+    model_path.write_bytes(pickle.dumps(dict(model=model, feature_version=1, threshold=.75,
+                                           synthetic=True, splits=splits)))
+    events_path.write_text(json.dumps(dict(events=events, missed_annotations=misses)))
+    plotted = []
+    def inspect_plot(path):
+        ax = plt.gca()
+        plotted.append(([tick.get_text() for tick in ax.get_xticklabels()], ax.images[0].get_array().shape))
+        path.write_bytes(b"plot")
+    monkeypatch.setattr(plt, "savefig", inspect_plot)
+    monkeypatch.setattr(sys, "argv", ["evaluate", str(model_path), str(events_path), "--split", "test"])
+    evaluate.main()
+    metrics = json.loads((tmp_path / "test/metrics.json").read_text())
+    assert metrics["missing_detected_labels"] == [4]
+    assert metrics["segmentation"]["missed_annotation_count"] == 1
+    assert plotted == [(["Idle / other", "Left", "Right", "Twist", "67"], (5, 5))]
+
+
 def test_training_evaluation_export_and_preprocess(tmp_path,monkeypatch):
     from matplotlib.figure import Figure
 
@@ -171,7 +198,7 @@ def test_ordinary_events_reject_duplicate_sources_and_windows(tmp_path):
         preprocess.load_events([session, other])
 
 
-@pytest.mark.parametrize("fail_at", ["generation", "installation"])
+@pytest.mark.parametrize("fail_at", ["generation", "metadata", "installation", "rollback"])
 def test_interrupted_export_preserves_the_existing_header(tmp_path, monkeypatch, fail_at):
     from types import SimpleNamespace
 
@@ -188,16 +215,31 @@ def test_interrupted_export_preserves_the_existing_header(tmp_path, monkeypatch,
     replace = Path.replace
 
     def install(path, target):
+        if (fail_at == "metadata" and target == metadata
+                or fail_at == "rollback" and path.suffix == ".backup"):
+            raise OSError("metadata in use")
         if target == output:
             raise OSError("header in use")
         return replace(path, target)
 
     monkeypatch.setattr(export_model.emlearn, "convert", lambda *args, **kwargs: SimpleNamespace(save=save))
     monkeypatch.setattr(Path, "replace", install)
-    artifact = dict(model=SimpleNamespace(classes_=[0, 1, 2, 3]), feature_version=1, threshold=.75, synthetic=False)
-    with pytest.raises(OSError, match="disk full" if fail_at == "generation" else "header in use"):
+    artifact = dict(model=SimpleNamespace(classes_=[0, 1, 2, 3], n_features_in_=55), feature_version=1, threshold=.75, synthetic=False)
+    errors = {"generation": "disk full", "metadata": "metadata in use",
+              "installation": "header in use", "rollback": "previous metadata retained in"}
+    with pytest.raises(OSError, match=errors[fail_at]) as error:
         export_model.export(artifact, output)
-    assert output.read_text() == "working header" and metadata.read_text() == "working metadata"
+    assert output.read_text() == "working header"
+    backups = list(tmp_path.glob("*.backup"))
+    if fail_at == "rollback":
+        assert len(backups) == 1 and backups[0].read_text() == "working metadata"
+        assert str(backups[0]) in str(error.value)
+        monkeypatch.setattr(Path, "replace", replace)
+        export_model.export(artifact, output)
+        assert backups[0].read_text() == "working metadata"
+        assert list(tmp_path.glob("*.backup")) == backups
+    else:
+        assert metadata.read_text() == "working metadata" and not backups
 
 
 def test_legacy_session_case_conflicts_are_reported(tmp_path, monkeypatch):

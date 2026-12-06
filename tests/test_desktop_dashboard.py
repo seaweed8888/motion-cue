@@ -51,10 +51,10 @@ def test_offline_and_error_states(app, settings):
         assert window.prediction.text() == "Idle"
         assert window.findChild(QFrame, "header") is None
         assert window.findChild(QScrollArea, "sidebar").width() == window.findChild(QScrollArea, "health").width()
-        assert window.notice.isHidden() and "Load a model" in window.capture_status.text()
+        assert window.notice.isHidden() and "Record raw telemetry" in window.capture_status.text()
         copy = " ".join(label.text().lower() for label in window.findChildren(QLabel))
         assert window.episodes.count() == 0 and "saved episodes" not in copy
-        assert "hard example mining" in copy
+        assert "data collection" in copy
         for filler in ("ready when you are", "ready to record", "movement stays local", "no presentation keys are sent"):
             assert filler not in copy
         assert window.metrics["MQTT Broker"].text() == "Offline"
@@ -74,6 +74,7 @@ def test_session_history_and_settings(app, settings, tmp_path, monkeypatch):
     live = LiveMonitor("test", clock=lambda: 1)
     live.receive(telemetry([[t, 0, 9.81, 9.81, 0, 0, 0] for t in (0, .01, .02)]))
     window = dashboard.Dashboard(router, live, settings, user="one")
+    window.collection_mode.setCurrentIndex(1)
     monkeypatch.setattr("monitoring.live.ROOT", tmp_path)
     try:
         assert not window.record.isEnabled() and window.session_button.isEnabled()
@@ -156,6 +157,7 @@ def test_dashboard_reviews_and_saves_only_hard_example_mismatches(app, settings,
     samples = json.loads(Path("data/sample/continuous.json").read_text())["samples"]
     live.receive(telemetry(samples[:3], synthetic=True))
     window = dashboard.Dashboard(router, live, settings, user="one")
+    window.collection_mode.setCurrentIndex(1)
     monkeypatch.setattr("monitoring.live.ROOT", tmp_path)
     try:
         window.show()
@@ -188,17 +190,17 @@ def test_dashboard_reviews_and_saves_only_hard_example_mismatches(app, settings,
         QTest.keyClick(window, Qt.Key.Key_S)
         assert not list(tmp_path.rglob("hard-example-*.json"))
         window.record_label.setCurrentIndex(3)
-        window.inferred_label.setCurrentIndex(1)
+        assert not window.inferred_label.isEnabled()
         assert window.save.isEnabled()
         QTest.keyClick(window.save, Qt.Key.Key_S)
         wait_until(app, lambda: "save" not in window._jobs)
         path, = (tmp_path / "data/mining-day/processed/hard_examples").glob("hard-example-*.json")
         example, = json.loads(path.read_text())
         assert example["label"] == 3 and example["synthetic"] and len(example["samples"]) > 3
-        assert example["hard_example"]["prediction"] == 1
+        assert example["hard_example"]["prediction"] == 2
         assert example["hard_example"]["model_prediction"] == 2
         assert example["hard_example"]["source_model"] == str(tmp_path / "source.pkl")
-        assert window.episodes.item(0).text() == "Episode 1 · Twist\nInferred Swipe left"
+        assert window.episodes.item(0).text() == "Episode 1 · Twist\nInferred Swipe right"
         assert window.episodes.isVisible()
         assert window.record.isEnabled()
         QTest.keyClick(window.record, Qt.Key.Key_V)
@@ -371,6 +373,7 @@ def test_model_loading_leaves_ui_responsive(app, settings, monkeypatch, tmp_path
     live = LiveMonitor("test")
     window = dashboard.Dashboard(router, live, settings)
     wait_until(app, lambda: not window._jobs)
+    window.collection_mode.setCurrentIndex(1)
     started, release = threading.Event(), threading.Event()
     path = tmp_path/"fixture.pkl"
 
@@ -458,6 +461,7 @@ def test_failed_async_save_keeps_take_and_cancels_deferred_close(app, settings, 
     live.stop_recording()
     monkeypatch.setattr(live, "analyze_hard_example", lambda: 2)
     window = dashboard.Dashboard(router, live, settings)
+    window.collection_mode.setCurrentIndex(1)
     started, release = threading.Event(), threading.Event()
 
     def fail(**kwargs):

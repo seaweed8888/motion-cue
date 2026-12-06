@@ -368,7 +368,8 @@ def test_slow_inference_never_blocks_telemetry_or_replays_stale_results(monitor,
     try:
         live.receive(telemetry([[t, 0, 9.81, 9.81, 0, 0, 0] for t in (.03, .04, .05)]))
         assert live.snapshot()["total"] == 6
-        assert live.pose() == pytest.approx((45., 0., True))
+        state = live.snapshot()
+        assert (state["roll"], state["pitch"], state["online"]) == pytest.approx((45., 0., True))
         if invalidate == "disconnect":
             live.disconnected()
         elif invalidate == "threshold":
@@ -413,3 +414,29 @@ def test_failed_inference_does_not_interrupt_valid_recording(monitor, monkeypatc
     assert "broken model" in state["error"] and state["online"]
     assert state["recording_count"] == 3 and state["recording_state"] == "recording"
     live.discard_recording()
+
+
+def test_pre_model_collects_raw_without_model(tmp_path):
+    live = LiveMonitor("test", clock=lambda: 1)
+    live.receive(telemetry())
+    live.start_recording("one", "day1", 0, mode="pre")
+    rows = [[t, 0, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)]
+    live.receive(telemetry(rows, synthetic=True))
+    live.stop_recording()
+    path = live.save_pre_model(tmp_path)
+    doc = json.loads(path.read_text())
+    assert doc["boundaries"] == [] and doc["synthetic"]
+    assert doc["session_id"] == "day1" and doc["user_id"] == "one"
+    np.testing.assert_allclose(doc["samples"], rows)
+    assert doc["units"] == UNITS and doc["sample_rate_hz"] == 100
+    assert live.recording is None
+
+
+def test_pre_model_gap_cannot_be_saved(tmp_path):
+    live = LiveMonitor("test", clock=lambda: 1)
+    live.receive(telemetry())
+    live.start_recording("one", "day1", 0, mode="pre")
+    live.receive(telemetry([[t, 0, 0, 9.81, 0, 0, 0] for t in (.1, .11, .12)]))
+    with pytest.raises(ValueError, match="Connection lost"):
+        live.save_pre_model(tmp_path)
+    assert not list(tmp_path.iterdir())

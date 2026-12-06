@@ -67,7 +67,7 @@ def load_recording(path):
     if count_gaps(validate(doc["samples"])[:, 0], sample_rate(doc)):
         raise ValueError("Acquisition gap; repair or split the recording before segmentation")
     for b in doc["boundaries"]:
-        if b["label"] not in range(4) or not b["start"] < b["end"]:
+        if b["label"] not in range(5) or not b["start"] < b["end"]:
             raise ValueError("Invalid annotation boundary")
     return doc
 

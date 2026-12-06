@@ -5,9 +5,10 @@ presentations. The planned controls are a twist to arm or disarm and left and
 right swipes to send mapped keys while armed.
 
 The Windows studio, browser host, and model training pipeline are implemented.
-The ESP-IDF firmware boots disarmed and includes the portable gesture logic.
-A real controller still needs a confirmed board and IMU, calibrated sampling,
-and Wi-Fi/MQTT integration. This checkout contains a synthetic recording for
+The ESP-IDF firmware reads an Adafruit MPU6050 on SDA GPIO5 / SCL GPIO6,
+calibrates gyro bias at startup, and streams 100 Hz data to the studio over USB.
+See the [wiring and flashing guide](firmware/README.md). Wi-Fi transport is not implemented.
+This checkout contains a synthetic recording for
 pipeline checks. A real dataset, trained gesture model, and measured accuracy
 are still pending.
 
@@ -20,6 +21,11 @@ python -m venv .venv
 .venv/Scripts/python -m pip install -r monitoring/requirements.txt
 .venv/Scripts/python -m monitoring.dashboard
 ```
+
+With the flashed ESP32 connected, close the flash monitor and run
+`.venv/Scripts/python -m monitoring.dashboard --serial COM5` (use your port).
+`--serial` alone auto-detects a single supported USB serial adapter.
+Keep the IMU still for startup calibration. USB needs no MQTT broker.
 
 The native Qt studio shows live motion and telemetry health, records hard
 examples, and loads trusted local models for testing. It never sends presentation

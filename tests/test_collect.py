@@ -104,7 +104,7 @@ def test_name_session_on_first_save_and_reuse_it(capture, monkeypatch, tmp_path)
 
 
 @pytest.mark.parametrize("problem", ["empty", "duplicate", "restart", "disconnect", "invalid",
-                                     "gap_between", "gap_within", "units", "rate"])
+                                     "gap_between", "gap_within", "units", "rate", "overflow", "nesting"])
 def test_bad_capture_cannot_be_saved(capture, monkeypatch, capsys, problem):
     client, output = capture
     commands = ["v"]
@@ -125,6 +125,11 @@ def test_bad_capture_cannot_be_saved(capture, monkeypatch, capsys, problem):
         commands.append(lambda: client.emit(units={}))
     elif problem == "rate":
         commands.append(lambda: client.emit(sample_rate_hz=0))
+    elif problem == "overflow":
+        commands.append(lambda: client.emit(samples=[[t, 10**400, 0, 9.81, 0, 0, 0] for t in (.03, .04, .05)]))
+    elif problem == "nesting":
+        commands.append(lambda: client.on_message(client, None, SimpleNamespace(
+            retain=False, payload=b"[" * 4000 + b"0" + b"]" * 4000)))
     script_keys(monkeypatch, client, [*commands, "c", "s", "x", "q"])
     collect.main()
     assert not output.exists()

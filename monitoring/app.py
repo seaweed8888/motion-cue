@@ -60,7 +60,7 @@ def make_handler(router):
                         state = router.snapshot()
                 except (ConnectionError, OSError):
                     return
-            assets = {"/": ("index.html", "text/html; charset=utf-8"),
+            assets = {"/67.png": ("67.png", "image/png"), "/": ("index.html", "text/html; charset=utf-8"),
                       "/styles.css": ("styles.css", "text/css"),
                       "/app.js": ("app.js", "text/javascript")}
             if self.path not in assets:

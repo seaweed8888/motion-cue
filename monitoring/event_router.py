@@ -99,7 +99,7 @@ class Router:
                 return "invalid"
             if kind not in ("status", "events"):
                 return "invalid"
-            if kind == "events" and msg.get("gesture") not in ("twist", "other", *self.mappings):
+            if kind == "events" and msg.get("gesture") not in ("twist", "other", "67", *self.mappings):
                 return "invalid"
             self.sequence = seq
             if kind == "status":
@@ -125,9 +125,9 @@ class Router:
                 outcome = "rejected"
             elif (self.online and now-self.last_seen <= 1.5 and self.armed
                   and msg["armed"] and self.pending is None):
-                key = self.mappings[gesture]
+                key = self.mappings.get(gesture)
                 try:
-                    outcome = self.keyboard.press(key)
+                    outcome = "effect" if gesture == "67" else self.keyboard.press(key)
                 except OSError:
                     self.reset()
                     outcome = "input-error"

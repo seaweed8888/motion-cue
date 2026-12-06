@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from monitoring.six_seven import SixSevenOverlay
 from monitoring.event_router import Router
 from monitoring.keyboard_output import Keyboard
 from monitoring.local_broker import run_with_broker
@@ -166,6 +167,9 @@ class Dashboard(QWidget):
             raise ValueError("The live testing dashboard requires keyboard output disabled")
         self.router = router
         self.monitor = monitor or LiveMonitor(router.device_id)
+        self.six_seven = SixSevenOverlay(self)
+        self._last_effect_prediction = None
+        self._last_effect_event = None
         self.settings = settings if settings is not None else QSettings("MotionCue", "Studio")
         self.recording_user = user if user is not None else self.settings.value("user") or getuser()
         self.active_session = None
@@ -216,7 +220,12 @@ class Dashboard(QWidget):
         self.reset.clicked.connect(self.reset_thresholds)
         left_layout.addWidget(self.reset, alignment=Qt.AlignmentFlag.AlignLeft)
         self.divider(left_layout)
-        left_layout.addWidget(text_label("Hard Example Mining", "section"))
+        left_layout.addWidget(text_label("Data collection", "section"))
+        self.collection_mode = QComboBox()
+        self.collection_mode.setAccessibleName("Data collection mode")
+        self.collection_mode.addItem("Pre-model Data", "pre")
+        self.collection_mode.addItem("Hard Example Mining", "mining")
+        left_layout.addWidget(self.collection_mode)
         self.session = QLineEdit(self.settings.value("session", ""))
         self.session.setPlaceholderText("Session name")
         self.session.setAccessibleName("Session name")
@@ -241,6 +250,7 @@ class Dashboard(QWidget):
         self.inferred_caption.setBuddy(self.inferred_label)
         left_layout.addWidget(self.inferred_caption)
         left_layout.addWidget(self.inferred_label)
+        self.collection_mode.currentIndexChanged.connect(self.refresh)
         self.record_label.currentIndexChanged.connect(self.refresh)
         self.inferred_label.currentIndexChanged.connect(self.refresh)
         row = QHBoxLayout()
@@ -314,7 +324,7 @@ class Dashboard(QWidget):
             self.divider(right_layout)
             for name in group:
                 line = QHBoxLayout()
-                line.addWidget(text_label(name, "muted"))
+                line.addWidget(text_label("Connection" if name == "MQTT Broker" else name, "muted"))
                 value = text_label("—", "metric")
                 value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 line.addWidget(value)
@@ -483,7 +493,7 @@ class Dashboard(QWidget):
             self.threshold.setValue(confidence if same_model else self.monitor.threshold)
             self.apply_thresholds()
             self.model_info.setText("Fixture model · test only" if self.monitor.synthetic_model
-                                    else "Model ready · 4 classes · 55 features")
+                                    else f"Model ready · {len(self.monitor.model.classes_)} classes · 55 features")
             self.settings.setValue("model", str(result[0]))
             self.settings.setValue("model_sha256", digest)
             self.error.clear()
@@ -499,7 +509,8 @@ class Dashboard(QWidget):
             self.notice.clear()
         elif kind == "save":
             if self.active_session is not None:
-                self.add_episode(result, self.record_label.currentData(), self.inferred_label.currentData())
+                self.add_episode(result, self.record_label.currentData() if self.collection_mode.currentData() == "mining" else None,
+                                 self.inferred_label.currentData() if self.collection_mode.currentData() == "mining" else None)
             self.inferred_label.setCurrentIndex(-1)
             self.notice.setText(f"Saved to {result}")
             self.error.clear()
@@ -567,7 +578,8 @@ class Dashboard(QWidget):
         if self.active_session is None:
             return
         try:
-            self.monitor.start_recording(self.recording_user, self.active_session, self.record_label.currentData())
+            self.monitor.start_recording(self.recording_user, self.active_session, self.record_label.currentData(),
+                                         mode=self.collection_mode.currentData())
             self._mining_checked = False
             self.inferred_label.setCurrentIndex(-1)
             self.error.clear()
@@ -588,7 +600,10 @@ class Dashboard(QWidget):
         if not self.save.isEnabled():
             return
         actual, inferred = self.record_label.currentData(), self.inferred_label.currentData()
-        self.run_task("save", lambda: self.monitor.save_hard_example(actual_label=actual, inferred_label=inferred))
+        if self.collection_mode.currentData() == "pre":
+            self.run_task("save", lambda: self.monitor.save_pre_model())
+        else:
+            self.run_task("save", lambda: self.monitor.save_hard_example(actual_label=actual, inferred_label=inferred))
         self.refresh()
 
     def discard_recording(self):
@@ -611,6 +626,13 @@ class Dashboard(QWidget):
         self.signal.setText("Live telemetry" if live["online"] else "Waiting for device")
         style_state(self.signal, "live", live["online"])
         self.prediction.setText(live["prediction"])
+        local_effect = live["prediction"] == "67" and live["predicted_at"] != self._last_effect_prediction
+        event = host["history"][0] if host["history"] else None
+        device_effect = event and event["gesture"] == "67" and event["outcome"] == "effect" and event is not self._last_effect_event
+        if local_effect or device_effect:
+            self.six_seven.flash()
+        self._last_effect_prediction = live["predicted_at"]
+        self._last_effect_event = event
         active_prediction = live["online"] and live["prediction"] not in ("Idle", "Other")
         style_state(self.prediction, "active", active_prediction)
         info = f"{live['confidence']:.0%} confidence" if active_prediction else ""
@@ -647,13 +669,20 @@ class Dashboard(QWidget):
         idle, review, saving = state == "idle", state == "review", "save" in self._jobs
         opening = "session" in self._jobs
         self.episodes.setVisible(self.active_session is not None and self.episodes.count() > 0)
-        if review and not self._mining_checked and not live["recording_error"]:
+        mining = self.collection_mode.currentData() == "mining"
+        self.collection_mode.setEnabled(idle and not saving)
+        self.actual_caption.setVisible(mining)
+        self.record_label.setVisible(mining)
+        self.inferred_caption.setVisible(mining)
+        self.inferred_label.setVisible(mining)
+        self.save.setText("Save mismatch" if mining else "Save take")
+        if mining and review and not self._mining_checked and not live["recording_error"]:
             self._mining_checked = True
             self.run_task("analyze", self.monitor.analyze_hard_example)
         analyzing = "analyze" in self._jobs
         inferred = self.inferred_label.currentData()
         mismatch = inferred is not None and inferred != self.record_label.currentData()
-        self.inferred_label.setEnabled(review and not saving and inferred is not None)
+        self.inferred_label.setEnabled(False)
         if not self._jobs & {"library", "model"}:
             self.models.setEnabled(idle)
             self.reload.setEnabled(idle)
@@ -667,15 +696,17 @@ class Dashboard(QWidget):
         self.save.setVisible(state == "review")
         self.discard.setVisible(state != "idle")
         self.record.setEnabled(idle and self.active_session is not None and live["online"] and host["broker"]
-                               and self.monitor.model is not None and "model" not in self._jobs)
+                               and (not mining or self.monitor.model is not None) and "model" not in self._jobs)
         self.stop.setEnabled(state == "recording")
-        self.save.setEnabled(review and not saving and not live["recording_error"] and mismatch)
+        self.save.setEnabled(review and not saving and not live["recording_error"] and (mismatch if mining else live["recording_count"] >= 3))
         self.discard.setEnabled(not idle and not saving and not analyzing)
         self.session.setEnabled(idle and self.active_session is None and not opening)
         self.record_label.setEnabled(idle or review and not saving)
-        if idle:
+        if not mining and idle:
+            status = "Record raw telemetry for up to 300 seconds. Add gesture boundaries before preprocessing."
+        elif idle:
             status = ("Record one gesture. Start still and let the controller settle before stopping."
-                      if self.monitor.model is not None else "Load a model to mine hard examples.")
+                      if not mining or self.monitor.model is not None else "Load a model to mine hard examples.")
         elif analyzing:
             status = "Waiting for the live prediction…"
         elif review and inferred is not None:
@@ -730,6 +761,7 @@ class Dashboard(QWidget):
             else:
                 self.monitor.discard_recording()
         self.timer.stop()
+        self.six_seven.hide()
         self.tilt.animation.stop()
         self._closed = True
         self.monitor.clear_model()
@@ -741,6 +773,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Open the Motion Cue desktop IMU and model studio")
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.example.json"))
     parser.add_argument("--user", help="Recording user ID. Defaults to the saved user or Windows account.")
+    parser.add_argument("--serial", metavar="PORT", nargs="?", const="auto",
+                        help="Read the ESP32 over USB (COMx, or auto-detect with no value)")
     args = parser.parse_args(argv)
     if args.user is not None and not args.user.strip():
         parser.error("--user requires a nonblank recording user ID")
@@ -748,14 +782,19 @@ def main(argv=None):
         config = json.loads(args.config.read_text(encoding="utf-8"))
         router = Router(config["device_id"], Keyboard())
         monitor = LiveMonitor(config["device_id"])
-        listener = Listener(config, router, telemetry=monitor.receive)
+        if args.serial:
+            from monitoring.serial_listener import SerialListener
+            listener = SerialListener(args.serial, router, monitor)
+        else:
+            listener = Listener(config, router, telemetry=monitor.receive)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         parser.error(str(exc))
     app = QApplication(sys.argv[:1])
     app.setStyle("Fusion")
     app.setFont(QFont("Segoe UI", 10))
     window = Dashboard(router, monitor, user=args.user.strip() if args.user else None)
-    worker = threading.Thread(target=run_with_broker, args=(config, listener), daemon=True)
+    worker = (threading.Thread(target=listener.run, daemon=True) if args.serial else
+              threading.Thread(target=run_with_broker, args=(config, listener), daemon=True))
     worker.start()
     try:
         window.showMaximized()

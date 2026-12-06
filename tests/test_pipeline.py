@@ -26,7 +26,7 @@ motioncue::Segmenter s;motioncue::Sample r;int count=0;
 while(std::cin>>r.t){for(float& x:r.axis)std::cin>>x;if(s.push(r))++count;}
 std::cout<<count;}
 ''', ["firmware/src/segmenter.cpp","firmware/src/control_mode.cpp","firmware/src/mqtt_client.cpp",
-      "firmware/src/main.cpp","firmware/src/features.cpp","firmware/src/classifier.cpp","firmware/src/imu.cpp"])
+      "firmware/src/main.cpp","firmware/src/features.cpp","firmware/src/classifier.cpp"])
     assert int(run(executable,samples))==len(expected)
     still=np.zeros((400,7),dtype=np.float32);still[:,0]=np.arange(400)/100;still[:,3]=9.81
     assert list(segment(still))==[]

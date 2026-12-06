@@ -1,7 +1,9 @@
 """Save misclassified and uncertain training windows for human review."""
 import argparse
 import json
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 
@@ -56,8 +58,18 @@ def main():
     directory = source / "processed" if source.is_dir() else source.parent
     output = Path(args.output) if args.output else directory / "hard_examples.json"
     output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("x", encoding="utf-8") as stream:
-        json.dump(mined, stream, indent=2)
+    temporary = NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent,
+                                   suffix=".partial", delete=False)
+    try:
+        with temporary as stream:
+            json.dump(mined, stream, indent=2)
+        # Publish complete output without replacing an existing reviewed file.
+        if os.name == "nt":
+            os.rename(temporary.name, output)
+        else:
+            os.link(temporary.name, output)
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
     print(f"Saved {len(mined)} hard examples to {output}; review labels before training")
 
 
