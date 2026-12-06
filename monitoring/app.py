@@ -8,7 +8,6 @@ import time
 from .event_router import Router
 from .keyboard_output import Keyboard, KEYS
 from .mqtt_listener import Listener
-from .remote import RemoteRouter, RequestConflict
 
 WEB = Path(__file__).parent / "web"
 
@@ -83,8 +82,6 @@ def make_handler(router):
                 else:
                     return self.reply(404, {"error": "Not found"})
                 self.reply(200, router.snapshot())
-            except RequestConflict as exc:
-                self.reply(409, {"error": str(exc)})
             except (ValueError, KeyError, TypeError) as exc:
                 self.reply(400, {"error": str(exc)})
     return Handler
@@ -96,13 +93,10 @@ def main():
     parser.add_argument("--enable-keyboard", action="store_true")
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text())
-    role = config.get("role", "agent")
     bind = config.get("web_bind", "127.0.0.1")
-    if role not in ("agent", "backend") or (role == "backend" and args.enable_keyboard):
-        parser.error("role must be agent or backend; backend cannot enable keyboard")
     if bind != "127.0.0.1":
         parser.error("Dashboard HTTP must bind to 127.0.0.1; use local port forwarding")
-    router = (RemoteRouter if role == "backend" else Router)(config["device_id"], Keyboard(args.enable_keyboard))
+    router = Router(config["device_id"], Keyboard(args.enable_keyboard))
     listener = Listener(config, router)
     threading.Thread(target=listener.run, daemon=True).start()
     server = ThreadingHTTPServer((bind, config.get("web_port", 8765)), make_handler(router))

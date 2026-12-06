@@ -1,12 +1,34 @@
-# Hardware decisions needed
+# Implemented hardware and pending checks
 
-- Exact ESP32-S3 board and revision: unknown.
-- Exact accelerometer/gyroscope board and chip: unknown.
-- Toolchain: native ESP-IDF via EIM, selected for the requested build/flash workflow.
-- Twist toggles arm/disarm: proposed default, pending confirmation.
-- Wiring, I2C pins/address, sensor rate, voltage and LED: unassigned.
+The firmware targets ESP32-S3 and an Adafruit MPU6050 breakout. The exact
+development-board model, revision and flash configuration still need confirmation
+on the connected board. Use USB power initially.
 
-Use USB power initially. Do not infer a GPIO pinout from the ESP32 family name.
-After identifying hardware, document wiring and measured stationary calibration,
-axis directions, supported ODR and timing jitter. Keep the holding orientation
-marked for both partners. No arbitrary-grip support is claimed.
+| Connection | Firmware wiring |
+|---|---|
+| MPU6050 VIN | ESP32-S3 3V3 |
+| MPU6050 GND | ESP32-S3 GND |
+| MPU6050 SDA | GPIO5 |
+| MPU6050 SCL | GPIO6 |
+| INT | Not used; data-ready status is polled |
+| I2C address | Probe 0x68, then 0x69; verify device identity |
+
+The driver uses a 400 kHz I2C bus, 100 Hz output, ±8g acceleration,
+±500 degrees/s rotation and a 44 Hz low-pass filter. Calibration requires 200
+consecutive stationary samples, with a 30-second retry limit. It subtracts gyro
+bias and retains gravity. Samples use SI units and seconds since calibration.
+
+The primary console carries USB JSON. UART mode defaults to 460800 baud;
+native USB boards must select USB Serial/JTAG as the primary console. See the
+[build, flash and connection guide](../../firmware/README.md) and
+[wiring diagram](../wiring.svg). No device Wi-Fi transport is implemented.
+
+Twist toggles arm/disarm in code. A trained model is required for gesture
+recognition; the committed header rejects everything. Telemetry and raw
+recording work without a model.
+
+Before collecting a real dataset, verify wiring against the board markings,
+stationary calibration, sensor axis signs, actual sample timing and unplug/replug
+recovery. Keep the mounting and grip marked for both partners. No arbitrary-grip
+support or measured physical accuracy is claimed. These hardware checks remain
+pending; software tests do not establish them.

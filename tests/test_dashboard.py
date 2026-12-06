@@ -7,7 +7,6 @@ from http.server import ThreadingHTTPServer
 import pytest
 from monitoring.app import main, make_handler
 from monitoring.event_router import Router
-from monitoring.remote import RequestConflict
 from .test_event_routing import Keyboard
 
 
@@ -30,14 +29,6 @@ def test_local_dashboard_and_mutation_token():
         with pytest.raises(HTTPError) as error:
             urlopen(Request(base+"/api/mappings",data=data))
         assert error.value.code==403
-        def wait_for_lease(armed):
-            raise RequestConflict("Wait for the next agent update")
-
-        router.command = wait_for_lease
-        with pytest.raises(HTTPError) as error:
-            urlopen(Request(base + "/api/mode", data=b'{"armed":false}',
-                            headers={"X-MotionCue-Token": state["token"]}))
-        assert error.value.code == 409
         router.connection(False, error="MQTT worker stopped: startup failed")
         with urlopen(base+"/api/state") as response:
             assert json.load(response)["error"] == "MQTT worker stopped: startup failed"
@@ -53,10 +44,9 @@ def test_local_dashboard_and_mutation_token():
         thread.join()
 
 
-@pytest.mark.parametrize("role", ["agent", "backend"])
-def test_dashboard_rejects_non_loopback_http(tmp_path, monkeypatch, capsys, role):
-    config = tmp_path / "backend.json"
-    config.write_text(json.dumps({"role": role, "web_bind": "0.0.0.0"}))
+def test_dashboard_rejects_non_loopback_http(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"web_bind": "0.0.0.0"}))
     monkeypatch.setattr(sys, "argv", ["monitoring.app", "--config", str(config)])
     with pytest.raises(SystemExit):
         main()

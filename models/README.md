@@ -13,6 +13,17 @@ under `validation/` or `test/` inside that variant folder. Metrics identify the
 input files and their SHA-256 hashes and report missed annotations separately
 from classifier results. Use
 `--overwrite` to replace an evaluation or `--output` to save a new one.
+Replacement failures restore the prior pair; failed restoration leaves a backup
+directory named in the error. See [recovery details](../training/README.md).
+
+Models support four classes (IDs 0–3) or five (0–4, including `67`), with
+feature version 1 and exactly 55 inputs. Existing models do not learn `67` when
+the label map changes: collect examples and train a fresh five-class baseline.
+
+The checked-in firmware header is a reject-all placeholder. Export writes a
+header plus JSON metadata, validates the input schema, and rejects paths that
+overwrite the source model. The desktop asks for approval of each model’s
+SHA-256 fingerprint before unpickling; training CLIs assume trusted input.
 
 Only load trusted local pickles. See the [training guide](../training/README.md)
 for training and firmware export commands.

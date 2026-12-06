@@ -5,6 +5,10 @@
 > repository. Use the [project README](../../README.md) and
 > [documentation index](../README.md) for current instructions.
 
+Current implementation now includes MPU6050 acquisition, USB streaming, the
+Windows studio, training tools, and the optional `67` class. The plan below is
+retained unchanged as historical context.
+
 Updated: November 23, 2026. The project name is Motion Cue.
 
 ## Purpose and current status

@@ -89,6 +89,12 @@ USB carries newline-delimited JSON with the existing
 and lease fields. Boot starts disarmed; loss of pulses disarms after 1200 ms,
 and a new host session clears pending gesture capture. Telemetry runs while disarmed.
 
+The label map is 0 `other`, 1 `swipe_left`, 2 `swipe_right`, 3 `twist`, and
+4 `67`. Twist toggles armed mode. Swipes and `67` pass through only while armed;
+rejected/disarmed gestures report `other`. An accepted `67` event displays the
+host effect without sending a key. Exported headers support four or five
+classes; legacy headers without a class-count macro default to four.
+
 `gesture_model.h` is still a reject-all placeholder. Export a reviewed real-data
 model to enable firmware gesture recognition. The native studio never sends keys.
 Wi-Fi/MQTT device transport is not implemented. Real-board sampling, calibration,

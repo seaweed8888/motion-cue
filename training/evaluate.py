@@ -32,6 +32,10 @@ def main():
         misses.extend(doc.get("missed_annotations", []))
         sources.append(dict(path=str(path.resolve()), sha256=sha256(raw).hexdigest(),
                             has_missed_annotations="missed_annotations" in doc))
+    for target in (output / "metrics.json", output / "confusion_matrix.png"):
+        for source in (model_path, *(Path(item["path"]) for item in sources)):
+            if target.resolve() == source.resolve() or (target.exists() and target.samefile(source)):
+                parser.error("Evaluation output would replace an input file")
     splits = artifact["splits"]
     check_unique_events(events)
     rows = split_events(events, splits, coverage=())[args.split]

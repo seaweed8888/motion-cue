@@ -6,7 +6,6 @@ import time
 from amqtt.broker import Broker
 from monitoring.event_router import Router
 from monitoring.mqtt_listener import Listener
-from monitoring.remote import RemoteRouter
 from .mqtt_device import Simulator
 from .test_event_routing import Keyboard
 
@@ -38,17 +37,11 @@ def test_real_broker_handshake_keys_and_disconnect():
     listener=Listener(config,router)
     host=threading.Thread(target=listener.run,daemon=True)
     host.start()
-    remote=RemoteRouter("integration",Keyboard())
-    backend=Listener(dict(config, role="backend"),remote)
-    backend_thread=threading.Thread(target=backend.run,daemon=True)
-    backend_thread.start()
     device=Simulator(config)
     try:
         device.start()
         wait_for(lambda:router.online)
         assert not router.armed
-        wait_for(lambda:remote.snapshot().get("online"))
-        remote.remap({"swipe_left":"Left", "swipe_right":"Right"})
         device.gesture("twist")
         wait_for(lambda:router.armed)
         device.gesture("swipe_right")
@@ -63,8 +56,6 @@ def test_real_broker_handshake_keys_and_disconnect():
         assert not router.armed
     finally:
         device.close()
-        backend.close()
-        backend_thread.join(3)
         listener.close()
         host.join(3)
         asyncio.run_coroutine_threadsafe(broker.shutdown(),loop).result(8)

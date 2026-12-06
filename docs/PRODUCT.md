@@ -19,8 +19,9 @@ sessions and test gesture models on a Windows laptop.
 Make it possible to inspect live IMU movement, test trained gesture models,
 collect reviewed hard examples, adjust inference thresholds, and diagnose device
 health. The controller's presentation gestures are left swipe, right swipe,
-and twist, with an other/unknown movement class. Twist controls armed mode;
-accepted swipes navigate presentations through mapped Windows keys.
+and twist, with an other/unknown movement class and optional `67` class. Twist
+controls armed mode; accepted swipes navigate presentations through mapped
+Windows keys. `67` produces a brief visual effect without a key press.
 
 The studio supports development and evaluation. Presentation keyboard output
 stays separate so live testing does not advance slides or send accidental keys.
@@ -30,11 +31,14 @@ stays separate so live testing does not advance slides or send accidental keys.
 - Run the native studio with `python monitoring/dashboard.py`. Start maximized
   with normal minimize/maximize/close controls; Esc leaves optional fullscreen
   and F11 toggles it.
-- Receive calibrated six-channel IMU samples through a local MQTT broker.
+- Receive calibrated six-channel IMU samples over USB (`--serial COMx`) or MQTT.
+  The implemented ESP32 firmware streams USB; device Wi-Fi is not implemented.
 - Load trusted local `.pkl` training artifacts from `models/` and run inference
   on the laptop. Remember the selected model and inference thresholds.
-- Enter a user, choose a gesture label, and record a take. After stopping,
-  name the session and save the take under `data/<session>/raw/`, or discard it.
+- Set the recording user at launch with `--user`, then start a named session.
+  Pre-model Data saves raw takes with empty boundaries under `data/<session>/raw/`.
+  Hard Example Mining saves reviewed model mismatches under
+  `data/<session>/processed/hard_examples/`. Stop before saving or discarding.
 - The CLI collector also supports V to start, C to stop, S to save, X to
   discard, and Q to quit, with live raw-sample counts.
 - Keep recordings from the same user/session together in training splits.
@@ -44,8 +48,10 @@ stays separate so live testing does not advance slides or send accidental keys.
 
 - The studio never injects keyboard input. The separate browser host can
   explicitly enable Windows presentation-key output. Run only one host at a time.
-- The center shows a tilt-driven ball, with Idle or the inferred gesture above
-  it. Tilt is roll/pitch, not an estimate of physical position.
+- The center shows a bounded motion trace driven by gravity-compensated
+  acceleration and gyroscope rotation, with Idle or the inferred gesture above
+  it. The trace is approximate, not a measured physical position; roll/pitch
+  are shown separately.
 - The left controls model selection, laptop inference thresholds and labeled
   recording. The right shows connection, sampling and model health.
 - Fine tuning covers collection/labeling and confidence/movement thresholds.
@@ -54,8 +60,13 @@ stays separate so live testing does not advance slides or send accidental keys.
   expected sample rates, data-gap warnings, armed state and recent predictions.
 - Empty or invalid recordings cannot be saved; unsaved takes require an
   explicit save/discard decision before closing. Existing files are preserved.
-- The board and IMU still need identification. Sensor acquisition, calibration
-  and hardware MQTT telemetry publishing remain pending in the firmware scaffold.
+- ESP32-S3 firmware reads an Adafruit MPU6050 at 100 Hz over I2C (GPIO5/6),
+  calibrates gyro bias while stationary, and streams USB JSON. Exact development
+  board revision and physical performance remain unverified. Firmware model
+  inference is disabled until a model is exported.
+- Four-class and five-class models use 55 inputs. A confident local `67`
+  prediction or an accepted armed device event shows the light-blue “6 7”
+  effect for 800 ms. Animation preferences are respected.
 
 ## Brand Commitments
 

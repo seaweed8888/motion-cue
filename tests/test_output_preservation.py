@@ -99,3 +99,20 @@ def test_evaluation_overwrite_preserves_previous_results(evaluation, monkeypatch
         assert (output / "confusion_matrix.png").read_bytes() == b"new plot"
         assert json.loads((output / "metrics.json").read_text())["split"] == "test"
         assert not list(output.parent.glob(".evaluation-backup-*"))
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_evaluation_rejects_input_collision(evaluation, monkeypatch, alias):
+    source = evaluation.parent / "events.json"
+    target = evaluation / "metrics.json"
+    target.unlink()
+    if alias:
+        target.hardlink_to(source)
+    else:
+        source.rename(target)
+        monkeypatch.setattr(sys, "argv", [arg if arg != str(source) else str(target) for arg in sys.argv])
+    original = target.read_bytes()
+    with pytest.raises(SystemExit):
+        evaluate.main()
+    assert target.read_bytes() == original
+    assert (evaluation / "confusion_matrix.png").read_bytes() == b"old plot"

@@ -62,7 +62,7 @@ runs outside the telemetry lock, with at most one waiting gesture window. Under
 overload, older waiting windows are replaced and counted as Inference skips;
 raw samples remain intact for recording. Results from an old model, threshold
 configuration or connection are ignored. Results over two seconds old are ignored.
-Display timing is best effort: device batching, MQTT, OS scheduling and display
+Display timing is best effort: device batching, USB/MQTT, OS scheduling and display
 refresh add latency beyond the desktop timer.
 
 ### Data collection
@@ -98,6 +98,12 @@ original model prediction. A take needs exactly one detected gesture and a compl
 live prediction. See the [training guide](../training/README.md#hard-examples-and-warm-start)
 to replay these windows.
 
+### Browser presentation host (MQTT)
+
+The browser host has no `--serial` option and does not consume the USB studio’s
+local predictions. Current firmware does not publish MQTT; use an MQTT-capable
+source or the manual fixture to exercise this path.
+
 The separate browser host supports native Windows key
 injection using SendInput; it is disabled unless `--enable-keyboard` is supplied.
 No browser extension or administrator rights are needed for ordinary desktop
@@ -105,7 +111,7 @@ apps. Elevated foreground apps may reject input from a normal process.
 One press/release pair is sent immediately per accepted swipe.
 
 Copy config.example.json to config.json and pass `--config monitoring/config.json`.
-Use an authenticated MQTT broker on the laptop. For hardware, bind the broker
+For network MQTT sources, use an authenticated broker on the laptop. Bind the broker
 to the laptop LAN address, allow the port only on the private network firewall,
 and give the device write access to its status/events/telemetry and read access
 to its control topic. Give the host the inverse rights. Keep passwords in ignored
@@ -120,18 +126,21 @@ Run one host at a time so gestures are not processed twice.
 The browser dashboard accepts only arrows, PageUp, PageDown and Space for mappings.
 Mappings are not persisted.
 
-Test with the manual simulator before enabling keys. Never count manual fixture
+Run `python shared/examples/simulate.py` with the browser host in dry-run mode
+to exercise twist, swipes and other events. Its interactive menu does not expose
+`67`. Never count manual fixture
 events as recognized gestures. Focus the slideshow before actual use.
 
-For the optional split Windows-agent/Kubernetes backend, see [deployment guide](../docs/reference/kubernetes.md). The one-host rule applies to control agents; backend-role monitors are passive.
-# 67 gesture effect
+## 67 gesture effect
 
 Label ID 4 is `67`. Record reviewed examples of the gesture, include it in each
 training/validation/test split, and train a new five-class model. Existing
 four-class models still load but cannot recognize `67`.
 
 In the desktop studio, a confident `67` prediction briefly displays a transparent
-PNG of light-blue Arial Bold “6 7” at screen center and shakes it for 800 ms.
+PNG of light-blue Arial Bold “6 7” at screen center for 800 ms. The digits move
+vertically in opposite directions, up to 36 pixels each, while the overlay stays
+centered.
 It does not take focus or send keys. Windows animation preferences are respected.
 Armed device events also trigger the effect; the browser host displays it inside
 its page and respects reduced-motion preferences. Export and flash the new model

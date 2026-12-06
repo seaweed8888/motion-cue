@@ -2,7 +2,9 @@
 
 Install training/requirements.txt. Run modules from the repository root.
 
-Use the terminal collector for baseline recordings and add label boundaries
+Use the USB studio’s **Pre-model Data** mode for the current ESP32 firmware,
+or the terminal collector for an MQTT source. Both save the same raw recording
+format. Add label boundaries
 before preprocessing. All takes sharing a user/session belong in the same split.
 Use [dashboard hard example mining](../monitoring/README.md#hard-example-mining)
 to capture and review mismatches against a loaded model. Pass `--user` when
@@ -49,8 +51,9 @@ are never overwritten. Add manual gesture annotations after saving.
 
 For a single timed capture that saves automatically, pass `--seconds 30`. Timed
 capture also works without an interactive terminal when you supply `--session`.
-A working MQTT broker and
-device telemetry publisher are required; the firmware publisher is still pending.
+The terminal collector requires a working MQTT broker and telemetry publisher;
+it has no USB serial option. Current firmware streams USB into the studio.
+Neither collector labels raw captures automatically.
 
 Preprocessing a session folder reads its `raw/*.json` files and writes
 `processed/events.json` in that session. It lists detected windows under
@@ -65,8 +68,12 @@ missed gestures; automatic segmentation is not a substitute for annotations.
 
 The split JSON assigns complete sessions, e.g.
 `{"train":["partner1/partner1-day1","partner2/partner2-day1"],"validation":["partner1/partner1-day2","partner2/partner2-day2"],"test":["partner1/partner1-day3","partner2/partner2-day3"]}`.
-Use globally unique recording IDs. Every split needs all four labels and both
-users. Choose splits before augmentation. Augmentation affects training only.
+Use globally unique recording IDs. Training requires every supported class and
+each participating user in train and validation. With no label 4 in the event
+sources, coverage is IDs 0–3; if label 4 is present, coverage is IDs 0–4. Test
+sessions must be represented by events or missed annotations, but may lack
+detected classes. Collect all gesture classes from both users in every split
+for a useful evaluation. Choose splits before augmentation. Augmentation affects training only.
 Mark externally augmented recordings or events with `"augmented": true`.
 Training and evaluation reject marked events assigned to validation or test.
 Tune rejection threshold on validation only.
@@ -76,7 +83,11 @@ including classes with zero detected windows. Provide each event source once.
 Explicit hard-example replay is the way to repeat selected training examples.
 Reprocess older event lists to get complete miss counts. The report records
 SHA-256 hashes for the model and event files. Choose a new output folder or
-pass `--overwrite` when repeating an evaluation.
+pass `--overwrite` when repeating an evaluation. Overwrite preserves unrelated
+files and restores the previous chart/metrics if replacement fails. If recovery
+also fails, the error names a `.NAME-backup-*` directory containing the previous
+files. Preserve it for manual recovery. This handles file-operation errors;
+replacing two files is not a single crash-atomic operation.
 
 ## Data augmentation
 
@@ -163,7 +174,7 @@ python -m training.train @sessions data/splits.json --hard-examples $hard --warm
 The mining output is a JSON array of ordinary processed events: `user_id`,
 `session_id`, `recording_id`, `label`, `samples`, and `synthetic`. Each event also
 has `hard_example` metadata with `reasons` (`misclassified`, `low_confidence`),
-`prediction`, `raw_prediction`, `confidence`, four class `probabilities`, and
+`prediction`, `raw_prediction`, `confidence`, four or five class `probabilities`, and
 `source_model`. Human labels remain unchanged; predictions never become labels.
 With a single event source the output defaults to `hard_examples.json` beside
 its events file. For multiple sources, specify `--output`. Existing mining output
@@ -181,15 +192,16 @@ matching parent. For an older two-model run, both augmented variants extend its
 three variants. Each warm start retains all parent trees and fits `--add-trees`
 new trees (default 20) on the combined training data. A fresh run fits all three
 forests from scratch. Warm start requires
-matching feature/class schemas and configuration parameters other than tree
+a supported feature/class schema and matching configuration parameters other than tree
 count. Config `n_estimators` only
 controls fresh training. Existing split assignments must stay fixed, though new
 training sessions may be added. Warm start verifies the saved fingerprints of
 validation and test windows and missed annotations. Train a fresh baseline if
 the parent predates holdout fingerprints or the held-out data has been corrected.
 Evaluation can report older artifacts with their holdouts marked unverified.
-Synthetic ancestry stays marked and requires
-`--allow-synthetic` throughout. Use a new output model path to keep the baseline.
+Synthetic ancestry stays marked. Training, mining and export require
+`--allow-synthetic`; evaluation marks synthetic results automatically. Use a new
+output model path to keep the baseline.
 
 Add `--tune-new-sample-weight` to the warm-start command to try weights of
 0.5, 1, 2, and 4 for events from training sessions absent from the parent model's
@@ -204,6 +216,9 @@ Evaluate the refined model on validation before final test evaluation. More
 trees increase firmware size and inference cost; check export and device limits
 before deploying. Warm start does not guarantee better accuracy.
 
+## Labels and firmware export
+
+The source label map is [shared/labels.json](../shared/labels.json).
 Labels are 0 other, 1 swipe left, 2 swipe right, 3 twist, and 4 `67`.
 Existing four-class datasets and models remain supported. To recognize `67`,
 record and label real examples in every split, then train a fresh five-class
@@ -211,6 +226,14 @@ baseline and export it. Adding the label does not retrain existing models.
 The default forest has 20 trees at depth 5. emlearn
 uses float features and soft voting with 8-bit leaves; native tests verify scores
 and clear-winner labels. Near ties/rejection boundaries require real-data checks.
+Export validates feature version 1, 55 inputs, class IDs 0–3 or 0–4, and a
+rejection threshold from 0 to 1. It writes the C header and a same-stem JSON
+metadata file. The header defines model readiness, class count and threshold.
+The CLI refuses outputs that overlap the input model, including file aliases.
+A failed header replacement restores prior metadata. If restoration also fails,
+the error names a `.NAME-*.backup` file retained beside the output; later exports
+do not remove it. Rebuild and flash firmware after a successful export.
+
 Pickle artifacts must come from trusted local training, never untrusted downloads.
 
 data/sample contains synthetic pipeline fixtures only. Training/export refuse

@@ -5,6 +5,12 @@ Target: `monitoring/dashboard.py`, Qt Widgets/QPainter on Windows.
 Technical audit includes `monitoring/live.py` and the MQTT callback path.
 User-authorized scope: critique, audit, harden and optimize loading and ball latency.
 
+> Historical review: measurements and test counts below describe November 24,
+> 2026. The current studio uses a gravity-compensated motion trace rather than
+> the tilt-only display described here, and supports USB collection and `67`.
+> See [current host behavior](../../monitoring/README.md) and the
+> [experiment log](experiments.md) for later verification.
+
 ## Findings and changes
 
 | Priority issue | Evidence before changes | Resolution |

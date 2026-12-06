@@ -21,9 +21,19 @@ for subsequent takes. If existing recordings use case variants for one session,
 make their session IDs and the split manifest agree before preprocessing. Raw and
 processed folders are ignored by Git.
 
+Session names contain 1–80 letters, digits, spaces, hyphens or underscores,
+start with a letter/digit, and exclude Windows reserved names plus `sample`,
+`raw` and `processed`. User identity is separate from the lowercased session name.
+
 Recording JSON carries user/session/recording IDs, acquisition timestamps,
 sample_rate_hz, SI units, samples and labeled boundaries. See the
 [training guide](../training/README.md).
+Raw USB studio and MQTT collector saves initially have empty `boundaries`;
+add reviewed `{start, end, label}` annotations before preprocessing. IDs 0–4
+are defined in [shared/labels.json](../shared/labels.json). Unannotated detected
+windows become `other`; unmatched annotations remain in `missed_annotations`.
+Invalid timestamps, restarts and acquisition gaps invalidate a capture.
+
 Both partners must collect separate train/validation/test sessions and ordinary
 handling; do not split windows from one recording across sets.
 

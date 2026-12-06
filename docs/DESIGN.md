@@ -1,7 +1,7 @@
 # Desktop studio
 
 Mode: Operate. Follow the user's three-column sketch. Build with native Qt Widgets
-and QPainter; no browser shell or decorative bitmap assets.
+and QPainter; no browser shell. The `67` gesture effect uses its dedicated PNG.
 
 Use a porcelain workspace (#F1F2F4), true-white instrument and health surfaces,
 dark ink (#252629), secondary text (#676B72), and the PowerPoint orange family (#D35230, #C43E1C,
@@ -21,13 +21,16 @@ Use Segoe UI as the platform interface font, quiet 12px supporting copy,
 window heights. The center grows with the window. Model and health values
 must come from real state. Missing readings use an em dash.
 
-The ball follows the newest accelerometer-derived roll and pitch over ±45 degrees
-on a precise 16ms display clock, without positional easing or health-refresh delay.
+The ball follows a normalized, damped motion trace from gravity-compensated
+acceleration and gyroscope rotation on a precise 16ms display clock, without
+positional easing or the 80ms health-refresh delay. Sensor Y drives horizontal
+translation, X drives vertical translation; roll/yaw and pitch also contribute.
+The trace returns toward center after rest; roll/pitch readings are separate.
 The fading trail supplies visual continuity without delaying the ball itself.
 The ball is gray without fresh telemetry and orange with live telemetry, with
 a short fading orange trail while moving. The trail
 clears on telemetry loss and fades within 550ms at rest. Without fresh telemetry
-the ball recenters. It represents tilt, not position. Idle/other text is gray;
+the ball recenters. It is not a calibrated physical-position measurement. Idle/other text is gray;
 recognized gesture text uses the PowerPoint accent.
 Keep keyboard focus visible and honor normal editing in the session name field.
 Capture shortcuts apply outside the text field. Saved episodes scroll below
@@ -54,6 +57,16 @@ orange inspector remain white for contrast. This heading accent is independent
 of connection state.
 
 State color rule for readings and controls: gray means off, idle, disconnected, unavailable or disabled;
-orange means active, connected, live, armed or recognized. Apply this to the
+orange means active, connected, live, armed or recognized (apart from the
+explicit light-blue `67` effect). Apply this to the
 inspector, ball, gesture text, model readiness, status readouts and fullscreen
 toggle. Static values remain neutral. Errors retain their separate red treatment.
+
+## 67 feedback
+
+Use `monitoring/web/67.png`: light-blue Arial Bold “6 7” on transparency.
+The desktop overlay stays centered on the studio’s screen, above other windows,
+and accepts neither focus nor clicks. Its two image halves move vertically in
+opposite directions by up to 36px for 800ms, then hide. The browser host renders
+the same halves inside its page. Windows animation settings and browser reduced-
+motion preferences suppress movement while preserving the brief visual feedback.

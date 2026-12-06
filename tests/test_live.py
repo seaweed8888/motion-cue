@@ -401,7 +401,7 @@ def test_failed_inference_does_not_interrupt_valid_recording(monitor, monkeypatc
         started = .04
 
         def push(self, row):
-            return row if row[0] > .045 else None
+            return row[None, :] if row[0] > .045 else None
 
     live.model, live.segmenter = BrokenModel(), Windows()
     live.start_recording("one", "day1", 1)
@@ -440,3 +440,16 @@ def test_pre_model_gap_cannot_be_saved(tmp_path):
     with pytest.raises(ValueError, match="Connection lost"):
         live.save_pre_model(tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+def test_mining_rejects_window_started_before_take():
+    live = LiveMonitor("test", clock=lambda: 10.)
+    live.model = SimpleNamespace(predict_proba=lambda _: [[0., 0., 1., 0.]])
+    samples = [[i / 100, 0, 0, 9.81, 0, 2. if 40 <= i < 54 else 0., 0]
+               for i in range(140)]
+    live.receive(telemetry(samples[:44]))
+    live.start_recording("one", "day1", 1)
+    live.receive(telemetry(samples[44:]))
+    live.stop_recording()
+    with pytest.raises(ValueError, match="No complete gesture"):
+        live.analyze_hard_example()

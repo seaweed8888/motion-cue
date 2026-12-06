@@ -20,7 +20,6 @@ class Router:
     def reset(self):
         self.session = uuid.uuid4().hex
         self.leases = {}
-        self.request_leases = {}
         self.armed = self.online = False
         self.pending = None
         self.mode_ack = None
@@ -42,7 +41,6 @@ class Router:
             now = self.clock()
             self.expire(now)
             self.leases = {k: t for k, t in self.leases.items() if now-t <= 1.2}
-            self.request_leases = {k: t for k, t in self.request_leases.items() if now-t <= 1.2}
             lease = uuid.uuid4().hex
             self.leases[lease] = now
             return dict(v=1, device_id=self.device_id, session=self.session,

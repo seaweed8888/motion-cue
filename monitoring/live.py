@@ -200,7 +200,7 @@ class LiveMonitor:
                             self._drop_pending()
                         observation = None
                         if (record is not None and record["mode"] == "mining" and record["generation"] == self._generation
-                                and self.segmenter.started >= record["first_t"] and len(record["windows"]) < 2):
+                                and window[0, 0] >= record["first_t"] and len(record["windows"]) < 2):
                             observation = dict(window=window, ready=threading.Event())
                             record["windows"].append(observation)
                         self._pending = (window, self.model, self._generation, self.clock(), observation)

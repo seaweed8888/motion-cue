@@ -10,16 +10,15 @@ precedence over these defaults.
 - If `graphify-out/graph.json` exists, query Graphify before browsing source or
   changing repository files. Refresh the graph after code changes or file moves;
   documentation moves also need the semantic document paths refreshed.
-- Read the nearest component `README.md`. For UI work, also read root
-  `PRODUCT.md` and `DESIGN.md` and follow the Impeccable skill when available.
+- Read the nearest component `README.md`. For UI work, also read `docs/PRODUCT.md` and `docs/DESIGN.md` and follow the Impeccable skill when available.
 
 ## Where files belong
 
 | Content | Location |
 |---|---|
 | Project overview, installation and entry points | Root `README.md` |
-| Instructions for agents | Root `AGENTS.md`; nested instructions only when a component needs different rules |
-| Product and design context used by Impeccable | Root `PRODUCT.md` and `DESIGN.md` |
+| Documentation instructions | `docs/AGENTS.md` (this file); session-provided global instructions still apply |
+| Product and design context | `docs/PRODUCT.md` and `docs/DESIGN.md` |
 | Component setup and usage | That component's `README.md` |
 | Shared contracts, feature definitions and hardware decisions | `docs/reference/` |
 | Measurements, experiment logs, audits and review reports | `docs/reports/` |
