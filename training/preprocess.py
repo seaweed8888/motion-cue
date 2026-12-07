@@ -17,6 +17,7 @@ class Segmenter:
         self.pre = deque(maxlen=32)
         self.state, self.onset, self.quiet = "idle", None, None
         self.started = self.ended = 0
+        self.rest = 0.
         self.window = []
 
     def push(self, row):
@@ -26,7 +27,13 @@ class Segmenter:
         acceleration = np.linalg.norm(row[1:4]-self.baseline)
         rotation = np.linalg.norm(row[4:7])
         moving = acceleration > self.acceleration_onset or rotation > self.rotation_onset
-        settled = acceleration < 0.6 and rotation < 0.35
+        # Settling ignores final tilt: a handheld controller rarely returns to its exact start angle.
+        # During capture, the still reading before onset is also accepted, since vigorous
+        # motion can drag the running baseline away from rest.
+        magnitude = np.linalg.norm(row[1:4])
+        near_rest = (abs(magnitude-np.linalg.norm(self.baseline)) < 0.6
+                     or (self.state == "capturing" and abs(magnitude-self.rest) < 0.6))
+        settled = near_rest and rotation < 0.35
         if self.state == "idle":
             self.baseline += np.float32(.02)*(row[1:4]-self.baseline)
             self.pre.append(row.copy())
@@ -35,6 +42,7 @@ class Segmenter:
             self.onset = (t if self.onset is None else self.onset) if moving else None
             if self.onset is not None and t-self.onset >= .04:
                 self.window, self.started, self.quiet, self.state = list(self.pre), t, None, "capturing"
+                self.rest = np.linalg.norm(self.pre[0][1:4])
         elif self.state == "capturing":
             self.window.append(row.copy())
             self.quiet = (t if self.quiet is None else self.quiet) if settled else None

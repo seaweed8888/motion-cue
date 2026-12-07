@@ -22,7 +22,7 @@ private:
     bool initialized = false;
     std::array<float,3> baseline{};
     std::vector<Sample> pre;
-    float onset=-1, quiet=-1, started=0, ended=0, previous=-1;
+    float onset=-1, quiet=-1, started=0, ended=0, previous=-1, rest=0;
 };
 class ControlMode {
 public:

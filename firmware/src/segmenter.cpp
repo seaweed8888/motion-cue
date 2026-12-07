@@ -12,16 +12,28 @@ bool Segmenter::push(const Sample& s) {
     for(float x:s.axis) if(!std::isfinite(x)) { *this=Segmenter{sample_rate_hz}; return false; }
     previous=s.t;
     if(!initialized) { for(int a=0;a<3;++a)baseline[a]=s.axis[a];initialized=true; }
-    float acc=0,gyro=0;
-    for(int a=0;a<3;++a) {float d=s.axis[a]-baseline[a];acc+=d*d;gyro+=s.axis[a+3]*s.axis[a+3];}
+    float acc=0,gyro=0,magnitude=0,reference=0;
+    for(int a=0;a<3;++a) {
+        float d=s.axis[a]-baseline[a];acc+=d*d;gyro+=s.axis[a+3]*s.axis[a+3];
+        magnitude+=s.axis[a]*s.axis[a];reference+=baseline[a]*baseline[a];
+    }
     bool moving=acc>1.2f*1.2f || gyro>.7f*.7f;
-    bool settled=acc<.6f*.6f && gyro<.35f*.35f;
+    // Settling ignores final tilt: a handheld controller rarely returns to its exact start angle.
+    // During capture, the still reading before onset is also accepted, since vigorous
+    // motion can drag the running baseline away from rest.
+    magnitude=std::sqrt(magnitude);
+    bool near_rest=std::fabs(magnitude-std::sqrt(reference))<.6f ||
+                   (state==MotionState::CAPTURING && std::fabs(magnitude-rest)<.6f);
+    bool settled=near_rest && gyro<.35f*.35f;
     if(state==MotionState::IDLE) {
         for(int a=0;a<3;++a)baseline[a]+=.02f*(s.axis[a]-baseline[a]);
         pre.push_back(s);
         while(!pre.empty() && (s.t-pre.front().t>.15f || pre.size()>32))pre.erase(pre.begin());
         onset=moving ? (onset<0?s.t:onset) : -1;
-        if(onset>=0 && s.t-onset>=.04f) {event=pre;started=s.t;quiet=-1;state=MotionState::CAPTURING;}
+        if(onset>=0 && s.t-onset>=.04f) {
+            event=pre;started=s.t;quiet=-1;state=MotionState::CAPTURING;
+            const auto& a=pre.front().axis;rest=std::sqrt(a[0]*a[0]+a[1]*a[1]+a[2]*a[2]);
+        }
     } else if(state==MotionState::CAPTURING) {
         event.push_back(s);quiet=settled?(quiet<0?s.t:quiet):-1;
         bool overlong=s.t-started>=2.f || event.size()>=256;

@@ -1,0 +1,112 @@
+{
+  "split": "test",
+  "synthetic": false,
+  "model_sha256": "a6cc2e87dda3c516c23cfc5a729396218086dce08d4493556b28943b2c1a67e2",
+  "event_sources": [
+    {
+      "path": "C:\\Users\\yj207\\OneDrive\\Desktop\\EE250 Final Project\\motion-cue\\data\\partner1-day2\\processed\\events.json",
+      "sha256": "b1bf7059fd317f5b382b556e489a9bb5adb10c007876c49e9ae85062fb63d962",
+      "has_missed_annotations": true
+    },
+    {
+      "path": "C:\\Users\\yj207\\OneDrive\\Desktop\\EE250 Final Project\\motion-cue\\data\\partner1-day3\\processed\\events.json",
+      "sha256": "ce35a88c895e3541b80b0fbe8433de136ef459465db4efb94edc4623155b35a7",
+      "has_missed_annotations": true
+    },
+    {
+      "path": "C:\\Users\\yj207\\OneDrive\\Desktop\\EE250 Final Project\\motion-cue\\data\\partner1-day4\\processed\\events.json",
+      "sha256": "a4fe4c74b013ead53f5b7d76aadc86d46c48471203e348a3cfa1037c68318d64",
+      "has_missed_annotations": true
+    }
+  ],
+  "holdout_verified": true,
+  "missing_detected_labels": [],
+  "segmentation": {
+    "complete": true,
+    "missed_annotation_count": 0,
+    "missed_annotations": []
+  },
+  "report": {
+    "0": {
+      "precision": 0.9473684210526315,
+      "recall": 1.0,
+      "f1-score": 0.972972972972973,
+      "support": 18.0
+    },
+    "1": {
+      "precision": 0.8823529411764706,
+      "recall": 1.0,
+      "f1-score": 0.9375,
+      "support": 15.0
+    },
+    "2": {
+      "precision": 1.0,
+      "recall": 0.9333333333333333,
+      "f1-score": 0.9655172413793104,
+      "support": 15.0
+    },
+    "3": {
+      "precision": 1.0,
+      "recall": 0.8666666666666667,
+      "f1-score": 0.9285714285714286,
+      "support": 15.0
+    },
+    "4": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1-score": 1.0,
+      "support": 15.0
+    },
+    "accuracy": 0.9615384615384616,
+    "macro avg": {
+      "precision": 0.9659442724458204,
+      "recall": 0.9600000000000002,
+      "f1-score": 0.9609123285847424,
+      "support": 78.0
+    },
+    "weighted avg": {
+      "precision": 0.9652298166230054,
+      "recall": 0.9615384615384616,
+      "f1-score": 0.9613761995227514,
+      "support": 78.0
+    }
+  },
+  "confusion_matrix": [
+    [
+      18,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      15,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      1,
+      14,
+      0,
+      0
+    ],
+    [
+      1,
+      1,
+      0,
+      13,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      15
+    ]
+  ],
+  "full_pipeline_metrics": "Not measured: requires continuous real handling trials"
+}

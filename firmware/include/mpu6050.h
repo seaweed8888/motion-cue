@@ -15,6 +15,7 @@ inline std::array<float, 6> mpu6050_axes(const uint8_t* bytes) {
     return axes;
 }
 
+// Gravity tolerance allows the factory accelerometer offset seen on some breakouts (~1.6 m/s^2).
 inline bool mpu6050_stationary(const std::array<float, 6>& axes,
                                const std::array<float, 3>& reference, bool compare) {
     float gravity = 0, rotation = 0, change = 0;
@@ -23,7 +24,7 @@ inline bool mpu6050_stationary(const std::array<float, 6>& axes,
         rotation += axes[i + 3] * axes[i + 3];
         change += (axes[i] - reference[i]) * (axes[i] - reference[i]);
     }
-    return std::abs(std::sqrt(gravity) - 9.80665f) < 0.8f &&
+    return std::abs(std::sqrt(gravity) - 9.80665f) < 2.5f &&
            rotation < 0.15f * 0.15f && (!compare || change < 0.25f * 0.25f);
 }
 }
