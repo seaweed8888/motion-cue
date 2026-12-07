@@ -178,6 +178,7 @@ class Dashboard(QWidget):
         self._firmware_session = None
         self.presentation_mode = PresentationMode()
         self._transport_name = "—"
+        self._transport_switching = False
         self._live_transport = None
         self._last_sample_age = None
         self._samples_received = 0
@@ -337,6 +338,12 @@ class Dashboard(QWidget):
         self.divider(right_layout)
         right_layout.addWidget(text_label("Connection & health", "section"))
         right_layout.addWidget(text_label(router.device_id, "muted"))
+        self.transport_mode = QComboBox()
+        self.transport_mode.setAccessibleName("Connection mode")
+        self.transport_mode.setToolTip("Automatic tries Wi-Fi first, then USB. USB only connects directly over serial.")
+        self.transport_mode.addItem("Automatic", False)
+        self.transport_mode.addItem("USB only", True)
+        right_layout.addWidget(self.transport_mode)
         self.metrics = {}
         for group in (("Transport", "Connection", "Controller", "Telemetry"),
                       ("Sample rate", "Expected rate", "Last sample", "Samples received"),
@@ -668,7 +675,8 @@ class Dashboard(QWidget):
             if not host["broker"] and live["online"]:
                 self.monitor.disconnected()
                 live = self.monitor.snapshot()
-            ready = host["broker"] and (live["online"] if uses_local_model else host["online"])
+            ready = (not self._transport_switching and host["broker"]
+                     and (live["online"] if uses_local_model else host["online"]))
             now = self.router.clock()
             mode = self.presentation_mode
             mode.observe_connection(ready, now)
@@ -756,12 +764,14 @@ class Dashboard(QWidget):
         self.tilt.set_motion(*self.motion_pose())
         self.angles.setText(f"Roll  {live['roll']:+.1f}°      Pitch  {live['pitch']:+.1f}°"
                             if live["online"] else "Roll  —      Pitch  —")
-        if live["online"]:
+        if live["online"] and not self._transport_switching:
             self._live_transport = self._transport_name
             self._last_sample_age = live["age"]
             self._samples_received = live["total"]
         disconnected = not live["online"] and self._live_transport not in (None, "—")
         transport = f"{self._live_transport} · Disconnected" if disconnected else self._transport_name
+        if self._transport_switching:
+            transport = "Switching…"
         armed = host["local_armed"] if host["local_inference"] else host["online"] and host["armed"]
         values = {"Transport": transport, "Connection": "Connected" if host["broker"] else "Offline",
                   "Controller": "Connected" if host["online"] else "Waiting",
@@ -797,6 +807,8 @@ class Dashboard(QWidget):
             for item in recent[:3]
         ))
         state = live["recording_state"]
+        self.transport_mode.setEnabled(not (self._transport_switching or state == "recording"
+                                            or self.transport_mode.count() == 1))
         idle, review, saving = state == "idle", state == "review", "save" in self._jobs
         opening = "session" in self._jobs
         self.episodes.setVisible(self.active_session is not None and self.episodes.count() > 0)
@@ -827,7 +839,8 @@ class Dashboard(QWidget):
         self.stop.setVisible(state == "recording")
         self.save.setVisible(state == "review")
         self.discard.setVisible(state != "idle")
-        self.record.setEnabled(idle and self.active_session is not None and live["online"] and host["broker"]
+        self.record.setEnabled(not self._transport_switching and idle and self.active_session is not None
+                               and live["online"] and host["broker"]
                                and (not mining or self.monitor.model is not None) and "model" not in self._jobs)
         self.stop.setEnabled(state == "recording")
         self.save.setEnabled(review and not saving and not live["recording_error"] and (mismatch if mining else live["recording_count"] >= 3))
@@ -977,22 +990,30 @@ def run_with_usb_fallback(networks, usb, monitor, transport_changed):
                         for config, listener in networks]
 
 
-def controller_transport(config_path, serial):
+def controller_config(config_path):
     local_config = Path(__file__).with_name("config.json")
     config_path = config_path or (local_config if local_config.is_file()
                                   else local_config.with_name("config.example.json"))
-    config = json.loads(config_path.read_text(encoding="utf-8"))
+    return json.loads(config_path.read_text(encoding="utf-8"))
+
+
+def wireless_listeners(config, router, monitor):
+    fallback = config.get("fallback")
+    candidates = [config, {**config, **fallback}] if fallback else [config]
+    return [(candidate, Listener(candidate, router, telemetry=monitor.receive,
+                                 disconnected=monitor.disconnected)) for candidate in candidates]
+
+
+def controller_transport(config_path, serial):
+    config = controller_config(config_path)
+    return configured_transport(config, serial)
+
+
+def configured_transport(config, serial):
     router = Router(config["device_id"], Keyboard())
     monitor = LiveMonitor(config["device_id"])
     usb = SerialListener(serial or "auto", router, monitor)
-    networks = []
-    if not serial:
-        fallback = config.get("fallback")
-        candidates = [config, {**config, **fallback}] if fallback else [config]
-        networks = [(candidate, Listener(candidate, router, telemetry=monitor.receive,
-                                          disconnected=monitor.disconnected))
-                    for candidate in candidates]
-    return router, monitor, usb, networks
+    return router, monitor, usb, [] if serial else wireless_listeners(config, router, monitor)
 
 
 def start_transport(networks, usb, monitor, transport_changed):
@@ -1026,21 +1047,63 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.user is not None and not args.user.strip():
         parser.error("--user requires a nonblank recording user ID")
+    settings = QSettings("MotionCue", "Studio")
+    usb_only = bool(args.serial) or settings.value("usb_only", False, type=bool)
     try:
-        router, monitor, usb, networks = controller_transport(args.config, args.serial)
+        config = controller_config(args.config)
+        router, monitor, usb, networks = configured_transport(config, (args.serial or "auto") if usb_only else None)
         controller_lock = lock_controller(router.device_id)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         parser.error(str(exc))
     app = QApplication(sys.argv[:1])
     app.setStyle("Fusion")
     app.setFont(QFont("Segoe UI", 10))
-    window = Dashboard(router, monitor, user=args.user.strip() if args.user else None)
-    window.transport_changed.emit((networks[0][0].get("network_name") or "Wi-Fi / MQTT") if networks else "USB")
-    worker = start_transport(networks, usb, monitor, window.transport_changed.emit)
+    window = Dashboard(router, monitor, settings, user=args.user.strip() if args.user else None)
+    window.transport_mode.setCurrentIndex(int(usb_only))
+    if args.serial:
+        window.transport_mode.removeItem(0)
+    switch_timer = QTimer(window)
+
+    def launch_transport():
+        window._live_transport = None
+        window.set_transport((networks[0][0].get("network_name") or "Wi-Fi / MQTT") if networks else "USB")
+        return start_transport(networks, usb, monitor, window.transport_changed.emit)
+
+    worker = launch_transport()
+
+    def request_switch():
+        if window.transport_mode.currentData() == usb_only:
+            return
+        window._transport_switching = True
+        usb.stop_event.set()
+        window.refresh()
+        switch_timer.start(50)
+
+    def finish_switch():
+        nonlocal worker, networks, usb_only
+        if worker.is_alive():
+            return
+        switch_timer.stop()
+        usb_only = window.transport_mode.currentData()
+        try:
+            networks = [] if usb_only else wireless_listeners(config, router, monitor)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+            usb_only = True
+            networks = []
+            window.transport_mode.setCurrentIndex(1)
+            window.error.setText(f"Could not start automatic mode: {exc}")
+        settings.setValue("usb_only", usb_only)
+        usb.stop_event.clear()
+        window._transport_switching = False
+        worker = launch_transport()
+
+    window.transport_mode.activated.connect(request_switch)
+    switch_timer.timeout.connect(finish_switch)
     try:
         window.showMaximized()
         return app.exec()
     finally:
+        switch_timer.stop()
         window.timer.stop()
         window.tilt.animation.stop()
         usb.stop_event.set()

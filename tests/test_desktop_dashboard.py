@@ -301,9 +301,12 @@ def test_health_updates_without_recoloring_sidebar_or_showing_connection_badge(a
         window.close()
 
 
-@pytest.mark.parametrize("transport", ["auto", "COM5", "mqtt", "wifi-loss", "hotspot", "all-lost"])
+@pytest.mark.parametrize("transport", ["auto", "COM5", "mqtt", "wifi-loss", "hotspot", "all-lost",
+                                       "saved-usb", "switch-usb", "switch-auto"])
 def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tmp_path, transport):
     monkeypatch.setattr(dashboard, "gettempdir", lambda: str(tmp_path))
+    if transport in ("saved-usb", "switch-auto"):
+        settings.setValue("usb_only", True)
 
     class Listener:
         def __init__(self, config, router, telemetry=None, disconnected=None):
@@ -335,12 +338,18 @@ def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tm
 
         def run(self, idle_timeout=None):
             usb_starts.append(all(listener.closed for listener in listeners[1:]))
+            if transport in ("saved-usb", "switch-usb", "switch-auto"):
+                self.router.connection(True)
+                self.telemetry(telemetry(device_id=self.router.device_id))
             super().run()
+            self.router.connection(False)
+            self.disconnected()
 
     def run_with_broker(config, listener):
         broker_starts.append(config["broker"])
         listener.router.connection(True)
-        if transport in ("mqtt", "wifi-loss") or (transport == "hotspot" and config.get("wifi_profile")):
+        if (transport in ("mqtt", "wifi-loss", "switch-usb", "switch-auto")
+                or (transport == "hotspot" and config.get("wifi_profile"))):
             listener.telemetry(telemetry(device_id=listener.router.device_id))
         listener.run()
 
@@ -363,18 +372,28 @@ def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tm
     monkeypatch.chdir(tmp_path)
     maximized = []
     wifi_ready_at = None
-    expected = {"mqtt": "Wi-Fi / MQTT", "hotspot": "Test hotspot"}.get(transport, "USB")
-    expects_wifi = transport in ("mqtt", "hotspot")
+    expected = {"mqtt": "Wi-Fi / MQTT", "hotspot": "Test hotspot", "switch-auto": "Wi-Fi / MQTT"}.get(transport, "USB")
+    expects_wifi = transport in ("mqtt", "hotspot", "switch-auto")
+    switched = False
 
     def observe():
-        nonlocal wifi_ready_at
+        nonlocal wifi_ready_at, switched
         window = next(widget for widget in app.topLevelWidgets() if widget.isVisible())
         if window.metrics["Telemetry"].text() == "Streaming" and wifi_ready_at is None:
             wifi_ready_at = time.monotonic()
         wifi_ready = wifi_ready_at is not None and time.monotonic() - wifi_ready_at > .25
+        if transport in ("switch-usb", "switch-auto") and not switched:
+            if window.metrics["Telemetry"].text() == "Streaming":
+                index = int(transport == "switch-usb")
+                window.transport_mode.setCurrentIndex(index)
+                window.transport_mode.activated.emit(index)
+                switched = True
+            return
         if transport == "wifi-loss" and wifi_ready:
             listeners[1].disconnected()
         selected = window.metrics["Transport"].text() == expected
+        if transport in ("saved-usb", "switch-usb", "switch-auto"):
+            selected &= window.metrics["Telemetry"].text() == "Streaming"
         if transport == "wifi-loss":
             selected = bool(usb_starts) and window.metrics["Transport"].text() == "Wi-Fi / MQTT · Disconnected"
         if selected and (not expects_wifi or wifi_ready):
@@ -393,6 +412,9 @@ def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tm
         "wifi-loss": [],
         "hotspot": ["--config", str(dual)],
         "all-lost": ["--config", str(dual)],
+        "saved-usb": [],
+        "switch-usb": [],
+        "switch-auto": [],
     }
     poll, watchdog = QTimer(), QTimer()
     poll.timeout.connect(observe)
@@ -407,9 +429,11 @@ def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tm
     assert maximized == [True]
     assert all(listener.closed for listener in listeners)
     assert broker_starts == (["127.0.0.1", "192.0.2.2"] if transport in ("hotspot", "all-lost")
-                             else [] if transport == "COM5" else ["127.0.0.1"])
+                             else [] if transport in ("COM5", "saved-usb") else ["127.0.0.1"])
     assert serial_ports == ["COM5" if transport == "COM5" else "auto"]
-    assert usb_starts == ([] if expects_wifi else [True])
+    assert usb_starts == ([] if expects_wifi and transport != "switch-auto" else [True])
+    if transport in ("switch-usb", "switch-auto"):
+        assert settings.value("usb_only", type=bool) == (transport == "switch-usb")
     if sys.platform == "win32" and transport in ("hotspot", "all-lost"):
         assert wifi_requests.count("name=Test hotspot") >= 2
     assert not listeners[0].router.keyboard.enabled

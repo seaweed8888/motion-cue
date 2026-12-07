@@ -20,6 +20,9 @@ to select the port explicitly. Close the flash monitor,
 press RESET, and keep the IMU still for startup calibration. USB streams directly
 into the studio without a broker. It retries disconnections and invalidates
 interrupted recordings. Use this USB path for ordinary takes and hard examples.
+In the dashboard, choose **USB only** under **Connection & health** to switch to
+USB immediately and use it on future launches. Choose **Automatic**
+to restore wireless fallback. The selector is disabled during an active take.
 With no transport option, the dashboard tries the primary MQTT broker in
 `config.json` if present. An optional `fallback` object can override `broker`
 and specify a saved Windows `wifi_profile`. The dashboard requests that profile
