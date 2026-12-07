@@ -2,7 +2,10 @@
 #include <cstdint>
 
 namespace motioncue {
-void wireless_start(const char* device);
+bool wireless_start(const char* device);
+void wireless_resume();
+bool wireless_poll(bool host_live);
+void wireless_stop();
 // Called only by the application task; callbacks never touch gesture state.
 bool wireless_reset();
 bool wireless_control(char (&line)[1024]);

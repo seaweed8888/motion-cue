@@ -4,9 +4,8 @@
 
 ## Platform
 
-Native Windows desktop, built with Python and PySide6 / Qt Widgets. The studio
-is a standalone window, not a browser app. A separate local browser host exists
-for presentation keyboard output.
+The studio is a standalone Windows desktop window built with Python and
+PySide6 / Qt Widgets.
 
 ## Users
 
@@ -46,9 +45,9 @@ The studio supports development and evaluation. Presentation keyboard output is 
 
 ## Capabilities and Constraints
 
-- The studio sends Windows presentation keys only with Presentation mode enabled.
-  The browser host requires `--enable-keyboard`. Both consume firmware gesture
-  events; run only one host at a time.
+- Presentation mode sends Windows keys using the loaded laptop model, or
+  firmware gesture events when no deployable laptop model is loaded. Recording
+  sessions are only needed to collect training data.
 - The center shows a bounded motion trace driven by gravity-compensated
   acceleration and gyroscope rotation, with Idle or the inferred gesture above
   it. The trace is approximate, not a measured physical position; roll/pitch

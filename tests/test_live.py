@@ -322,11 +322,22 @@ def test_saving_does_not_hold_the_telemetry_lock(reviewed_take, tmp_path, monkey
     assert not list(tmp_path.glob("*.partial"))
 
 
+def test_delivered_rate_counts_missing_batches():
+    now = [0.]
+    monitor = LiveMonitor("test", clock=lambda: now[0])
+    for frame in range(10):
+        now[0] = frame * .3
+        rows = [[now[0] + i * .01, 0, 0, 9.81, 0, 0, 0] for i in range(3)]
+        monitor.receive(telemetry(rows))
+    assert monitor.snapshot()["rate"] == pytest.approx(10, abs=.01)
+    assert monitor.snapshot()["gaps"] == 9
+
+
 def test_partial_save_is_cleaned_and_take_is_preserved(reviewed_take, tmp_path, monkeypatch):
     live, _ = reviewed_take
     recording = live.recording
 
-    def fail(doc, stream):
+    def fail(doc, stream, **kwargs):
         stream.write('{"partial":')
         raise OSError("disk full")
 
@@ -360,9 +371,9 @@ def test_slow_inference_never_blocks_telemetry_or_replays_stale_results(monitor,
 
     class Windows:
         def push(self, row):
-            return row
+            return row[None, :]
 
-    monkeypatch.setattr("monitoring.live.extract", lambda row: row[0])
+    monkeypatch.setattr("monitoring.live.extract", lambda row: row[0, 0])
     live.model, live.segmenter = SlowModel(), Windows()
     live.receive(telemetry())
     assert started.wait(2)

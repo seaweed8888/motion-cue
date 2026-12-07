@@ -1,15 +1,13 @@
 """Record MQTT acquisition timestamps; annotate boundaries after capture."""
 import argparse
 import json
-import os
 from pathlib import Path
 import sys
-import tempfile
 import threading
 import time
 import uuid
 import paho.mqtt.client as mqtt
-from .session_paths import session_name
+from .session_paths import save_new_json, session_name
 from .telemetry import count_gaps, parse_telemetry
 
 
@@ -102,19 +100,7 @@ def main():
             path = Path("data") / args.session / "raw" / f"recording-{doc['recording_id']}.json"
         else:
             path = output if number == 1 else output.with_name(f"{output.stem}-{number:03d}{output.suffix}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                                 suffix=".partial", delete=False)
-        try:
-            with temporary as stream:
-                json.dump(doc, stream)
-            # Publish the complete file atomically without replacing an existing recording.
-            if os.name == "nt":
-                os.rename(temporary.name, path)
-            else:
-                os.link(temporary.name, path)
-        finally:
-            Path(temporary.name).unlink(missing_ok=True)
+        save_new_json(path, doc)
         print(f"Saved {len(samples)} samples to {path}. Add labeled boundaries before preprocessing.")
 
     client.on_connect, client.on_message = connected, received

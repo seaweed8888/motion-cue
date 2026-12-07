@@ -12,58 +12,39 @@ Train and evaluate on the laptop, then export the reviewed model to
 `firmware/include/gesture_model.h`. Set `MOTIONCUE_WIRELESS 1` and rebuild/flash
 for wireless inference. The ESP32 classifies gestures; the host receives events
 and sends presentation keys. Wireless telemetry remains available for diagnostics.
-A USB cable in wireless mode supplies power/logs, not the USB collection transport.
+The wireless build can also stream over USB when neither wireless profile works.
 
 ## Wireless setup
 
 Use a private 2.4 GHz WPA2-Personal network or hotspot with device-to-device
 traffic allowed. Captive portals and enterprise Wi-Fi are not supported here.
 
-1. Copy `firmware/include/config.example.h` to `firmware/include/config.h`.
-   Fill in the SSID, Wi-Fi password, broker URI, and broker credentials. The URI
-   must use the laptop/broker's LAN IPv4 address, not `127.0.0.1`. Match
-   `MOTIONCUE_DEVICE_ID` with the host's `device_id`. Keep `MOTIONCUE_WIRELESS 1`.
-   `config.h` is ignored by Git; credentials are compiled into the firmware.
-2. Start a LAN-accessible MQTT broker. The studio's automatic broker binds only
-   to loopback, so it cannot serve an ESP32. For example, install Mosquitto and
-   create an account with `mosquitto_passwd -c C:\mosquitto\passwords motioncue`
-   (it prompts for the password; omit `-c` when updating an existing password file).
-   Create `C:\mosquitto` first if needed, and use the installed executable's full
-   path if Mosquitto is not on PATH. Create a broker config such as:
-
-   ```text
-   listener 1883 0.0.0.0
-   allow_anonymous false
-   password_file C:/mosquitto/passwords
-   persistence false
-   ```
-
-   Start `mosquitto -c C:\mosquitto\motioncue.conf -v`, using the file you created.
-   Allow inbound TCP 1883 on the laptop's private-network firewall, restricted
-   to the local subnet. Do not expose it to the Internet. This setup uses plain
-   MQTT on a trusted private LAN; passwords and messages are not TLS-encrypted.
-   See the [Mosquitto configuration reference](https://mosquitto.org/man/mosquitto-conf-5.html).
-3. Copy `monitoring/config.example.json` to `monitoring/config.json`. Set
-   `broker` to the same LAN IPv4 address, `port` to 1883, `username` to
-   `motioncue`, and `password` to the broker password. Keep `tls: false` for
-   this configuration. The host config is ignored by Git.
-4. Build and flash using the instructions below. Keep the sensor still during
+1. Create a dedicated TLS certificate named `motioncue-broker` and keep its
+   private key outside the repository. Configure the dashboard broker using
+   the [host setup](../monitoring/README.md#local-wireless-broker).
+2. Copy `firmware/include/config.example.h` to the ignored `firmware/include/config.h`.
+   Set the Wi-Fi credentials, a `mqtts://` URI for the laptop’s LAN address, and
+   the controller credentials. Match `MOTIONCUE_DEVICE_ID` with the dashboard’s
+   `device_id`. Put the broker certificate in `MOTIONCUE_MQTT_CA` as a PEM string
+   with newline escapes. Define `MOTIONCUE_MQTT_DISCOVERY` to listen for broker
+   address announcements if the laptop’s IP may change. Keep the configured
+   URI as a fallback for networks that block broadcasts.
+3. Build and flash using the instructions below. Keep the sensor still during
    startup calibration, then run from the repository root:
 
    ```powershell
    .venv/Scripts/python -m monitoring.dashboard --config monitoring/config.json
    ```
 
-   Turn on Presentation mode, focus the slideshow, twist to arm, then swipe.
-   For the browser host instead, run
-   `.venv/Scripts/python -m monitoring.app --config monitoring/config.json --enable-keyboard`
-   and open `http://127.0.0.1:8765`. Run only one control host per device.
+   Focus the slideshow, twist to turn on Presentation mode, then swipe.
 
-USB can supply power or diagnostic logs in wireless mode, but USB control frames
-are ignored so two transports cannot compete for ownership. A USB power bank
-can power an untethered demo. Wi-Fi and MQTT reconnect automatically; a disconnect
-clears the session and requires a fresh disarmed handshake. In the studio, enable
-Presentation mode again, then twist to rearm.
+Wireless firmware tries the primary network, then the optional fallback network
+from `config.h`. After one failed pass, it can accept a USB host while it
+continues looking for Wi-Fi. When USB stops receiving host pulses, the controller
+releases it and tries Wi-Fi again. A USB power bank can power an untethered demo. A disconnect
+clears the session and requires a fresh disarmed handshake. The studio restores
+Presentation mode after a reconnect within 60 seconds. After a longer
+disconnect, twist to turn it on again.
 If connection fails, check broker reachability, credentials, firewall, and access
 point client isolation. Logs never print the configured passwords. The board waits for its control-topic
 subscription acknowledgement before accepting controls or publishing telemetry.
@@ -71,8 +52,9 @@ Connection refusals log the MQTT code (4: bad credentials; 5: not authorized).
 Subscription failures name the control topic; correct broker permissions and
 restart the board. Host refusals and rejected topics appear in the studio.
 
-To use USB data instead, set `MOTIONCUE_WIRELESS 0` and rebuild/flash. Builds
-without `config.h` also default to USB. `python main.py` remains the USB launcher.
+For a dedicated USB build, set `MOTIONCUE_WIRELESS 0` and rebuild/flash. Builds
+without `config.h` also default to USB. The dashboard command
+`python monitoring/dashboard.py --serial` goes directly to USB.
 
 ## Wiring
 

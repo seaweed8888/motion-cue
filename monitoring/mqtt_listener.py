@@ -1,4 +1,5 @@
 import json
+import ssl
 import threading
 import paho.mqtt.client as mqtt
 
@@ -23,14 +24,20 @@ class Listener:
         if config.get("username"):
             self.client.username_pw_set(config["username"], config.get("password"))
         if config.get("tls"):
-            self.client.tls_set()
+            if config.get("tls_cert"):
+                # Trust only this broker certificate, independent of its current DHCP address.
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                context.load_verify_locations(cafile=config["tls_cert"])
+                context.check_hostname = False
+                self.client.tls_set_context(context)
+            else:
+                self.client.tls_set()
         self.client.on_connect = self.on_connect
         self.client.on_disconnect = self.on_disconnect
         self.client.on_subscribe = self.on_subscribe
         self.client.on_connect_fail = self.on_connect_fail
         self.client.on_message = self.on_message
         self.client.max_queued_messages_set(4)
-        self.client.connect_async(config["broker"], port, 5)
 
     def on_connect(self, client, userdata, flags, reason, properties):
         self.subscription_id = None
@@ -80,6 +87,7 @@ class Listener:
 
     def run(self):
         try:
+            self.client.connect_async(self.config["broker"], self.config.get("port", 1883), 5)
             if self.client.loop_start() != mqtt.MQTT_ERR_SUCCESS:
                 raise RuntimeError("Could not start MQTT network loop")
             while not self.stop_event.wait(0.4):

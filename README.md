@@ -5,7 +5,7 @@ presentations. Implemented gesture logic uses twist to arm or disarm and left/ri
 to send mapped keys while armed. Label `67` triggers a visual effect. Recognition
 uses the final five-class model exported from `models/FINAL/best.pkl`.
 
-The Windows studio, browser host, and model training pipeline are implemented.
+The Windows dashboard and model training pipeline are implemented.
 The ESP-IDF firmware reads an Adafruit MPU6050 on SDA GPIO5 / SCL GPIO6,
 calibrates gyro bias at startup, and streams 100 Hz data over USB or Wi-Fi/MQTT.
 See the [wiring and wireless setup guide](firmware/README.md). Wireless mode uses
@@ -19,8 +19,8 @@ Collect training data over USB with `MOTIONCUE_WIRELESS 0` and the studio's
 **Pre-model Data** mode. Label, train, evaluate, and export on the laptop.
 Then set `MOTIONCUE_WIRELESS 1`, configure Wi-Fi/MQTT, and rebuild/flash.
 The ESP32 runs the exported model and sends gesture events wirelessly to the host.
-A laptop model is optional for development checks, not required for presentation.
-Switching transports currently requires rebuilding/flashing.
+A laptop model can also drive presentations from live telemetry.
+The wireless build can fall back to USB after trying its configured Wi-Fi networks.
 
 ## Present wirelessly
 
@@ -31,23 +31,39 @@ start a LAN-accessible broker, and flash the final model. Then run:
 .venv/Scripts/python -m monitoring.dashboard --config monitoring/config.json
 ```
 
-Enable Presentation mode, focus your slideshow, and twist to arm. Use one host
+Focus your slideshow and twist to turn on Presentation mode. Use one host
 at a time. The board needs power from a suitable USB supply or power bank;
 it no longer needs a USB data connection to the laptop.
 
 ## Optional USB presentation check
 
 Set `MOTIONCUE_WIRELESS 0` in the firmware config and rebuild/flash for USB data.
-Run `python main.py` on Windows after installing `monitoring/requirements.txt`.
-Use `python main.py --serial COM5` if automatic port detection cannot choose your board.
-Turn on **Presentation mode** at the top right, focus PowerPoint or your slideshow,
-and twist to arm. Left/right swipes send arrow keys; twist again to disarm.
-The toggle starts off and turns off on disconnect, recording or closing the dashboard.
+Run `python monitoring/dashboard.py --serial` on Windows after installing
+`monitoring/requirements.txt`. Use `--serial COM5` to select a specific port.
+Focus PowerPoint or your slideshow and twist to turn on **Presentation mode**
+at the top right. Left/right swipes send arrow keys while armed. Twist again
+to turn it off. The dashboard shows detected gestures in both modes.
+Presentation mode starts off. An interruption pauses slide keys and leaves
+Presentation mode on for up to 60 seconds while the controller reconnects.
 Close other serial apps before launching.
 
-Presentation controls use firmware gesture events. Build and flash the exported
-final model. Selecting a laptop model in
-the studio does not replace the firmware model.
+Click **Load model** to run live inference as soon as telemetry arrives.
+Presentation mode uses the loaded model or the exported firmware model when
+no production laptop model is loaded. Start a recording session only to
+collect training data.
+
+## Run without a dashboard
+
+Run `.venv/Scripts/python main.py` from the repository root for presentations.
+It loads `models/FINAL/best.pkl`, tries Wi-Fi before USB, and prints each
+classification with the current Presentation mode and connection in the terminal. Twist to
+arm or disarm slide keys. A detected **67**
+plays the desktop overlay in either state. Press Ctrl+C to exit. You can select
+a USB port with `--serial COM5` or a trusted production model with `--model`.
+If the controller disconnects, slide keys pause and resume on fresh gestures
+if it reconnects within 60 seconds.
+Close the dashboard before running `main.py`. The two apps share one
+controller connection per laptop.
 
 ## Run the Windows studio
 
@@ -56,34 +72,22 @@ From the repository root, using Python 3.13 in PowerShell:
 ```powershell
 python -m venv .venv
 .venv/Scripts/python -m pip install -r monitoring/requirements.txt
-.venv/Scripts/python -m monitoring.dashboard
+.venv/Scripts/python monitoring/dashboard.py
 ```
 
-With the flashed ESP32 connected, close the flash monitor and run
-`.venv/Scripts/python -m monitoring.dashboard --serial COM5` (use your port).
-`--serial` alone auto-detects a single supported USB serial adapter.
+With the flashed ESP32 connected, close the flash monitor before opening the dashboard.
+The dashboard tries Wi-Fi/MQTT first using `monitoring/config.json` when available.
+If live telemetry is unavailable, it switches to USB and auto-detects a single
+supported adapter. The right-side **Transport** row shows which connection it is using.
+Add `--serial COM5` to go straight to a specific USB port.
 Keep the IMU still for startup calibration. USB needs no MQTT broker.
 
 The native Qt studio shows live motion and telemetry health, records hard
-examples, and loads trusted local models for testing. Presentation mode enables Windows keys for armed firmware gestures. In MQTT mode it starts a broker for a free, plain loopback MQTT endpoint or reuses an
+examples, and loads trusted local models for inference and presentation.
+Presentation mode enables Windows keys for armed gestures. In MQTT mode it starts a broker for a free, plain loopback MQTT endpoint or reuses an
 existing broker. You can open the studio without hardware. Live motion and
 recording need calibrated samples over USB or
 [MQTT telemetry](docs/reference/mqtt-protocol.md).
-
-### Browser controls
-
-With a separate MQTT broker running, launch the browser host and open
-`http://127.0.0.1:8765`:
-
-```powershell
-.venv/Scripts/python -m monitoring.app
-```
-
-The default is a dry run. On Windows, add `--enable-keyboard` to send keys to the
-focused presentation when an armed controller reports an accepted swipe. Run one
-control host per device. Use `--config monitoring/config.json` for your wireless
-broker, or `--serial COM5` for a USB firmware build. See the
-[host guide](monitoring/README.md) for broker configuration.
 
 ## Record, train, and evaluate
 

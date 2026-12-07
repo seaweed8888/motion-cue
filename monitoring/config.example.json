@@ -4,6 +4,5 @@
   "port": 1883,
   "username": null,
   "password": null,
-  "tls": false,
-  "web_port": 8765
+  "tls": false
 }

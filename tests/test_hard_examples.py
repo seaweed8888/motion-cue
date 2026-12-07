@@ -28,6 +28,18 @@ def dataset(tmp_path, monkeypatch):
     return events_path, splits_path, model_path
 
 
+def test_replayed_window_cannot_override_its_original_label(dataset, tmp_path, monkeypatch):
+    events_path, splits_path, _ = dataset
+    original = json.loads(events_path.read_text())[0]
+    conflicting = dict(original, label=(original["label"] + 1) % 4)
+    replay = tmp_path / "replay.json"
+    replay.write_text(json.dumps([conflicting]), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["train", str(events_path), str(splits_path),
+                                     "--hard-examples", str(replay), "--output", str(tmp_path / "reject")])
+    with pytest.raises(ValueError, match="Conflicting labels"):
+        train.main()
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_mining_replay_and_warm_start(dataset, tmp_path, monkeypatch, legacy):
     events_path, splits_path, model_path = dataset

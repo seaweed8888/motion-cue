@@ -8,17 +8,24 @@ For wireless presentation control, follow the [wireless setup](../firmware/READM
 then run `python -m monitoring.dashboard --config monitoring/config.json`.
 The broker must listen on a LAN interface; the automatic loopback broker cannot
 accept connections from the board. The ESP32 firmware performs classification
-using `models/FINAL/best.pkl` exported as C; the studio model selector only
-changes laptop inference. Enable Presentation mode and twist to arm.
+using `models/FINAL/best.pkl` exported as C. To use a laptop model for
+presentation instead, select it and click **Load model**. Twist to turn
+Presentation mode on or off with either model. Gesture detection runs in both states.
 
 For the ESP32-S3 with Adafruit MPU6050 (SDA GPIO5 / SCL GPIO6), follow the
 [firmware wiring and flash guide](../firmware/README.md), install the requirements,
-then run `python -m monitoring.dashboard --serial COM5` with the board's port.
-`--serial` alone auto-detects a single supported adapter. Close the flash monitor,
+then run `python monitoring/dashboard.py --serial` from the repository root to
+auto-detect a single supported adapter without waiting for Wi-Fi. Use `--serial COM5`
+to select the port explicitly. Close the flash monitor,
 press RESET, and keep the IMU still for startup calibration. USB streams directly
 into the studio without a broker. It retries disconnections and invalidates
 interrupted recordings. Use this USB path for ordinary takes and hard examples.
-Omit `--serial` and supply the LAN broker config for wireless inference.
+With no transport option, the dashboard tries the primary MQTT broker in
+`config.json` if present. An optional `fallback` object can override `broker`
+and specify a saved Windows `wifi_profile`. The dashboard requests that profile
+and tries its broker if the primary route fails, then switches to USB if neither
+produces live telemetry. The right-side **Transport** row shows the selected route.
+If USB also loses telemetry, the dashboard returns to the wireless routes.
 
 Install `monitoring/requirements.txt`, then run `python monitoring/dashboard.py`
 or `python -m monitoring.dashboard` from the repository root. This opens a native
@@ -35,22 +42,23 @@ is left running when the window closes. Startup failures appear in the dashboard
 show the cause or topic. The host becomes ready only after its subscriptions are
 accepted. Any MQTT disconnect immediately invalidates an active take, including
 reconnects between UI refreshes.
-Remote brokers and TLS/username/password configurations still require a separately
-configured broker; automatic startup never replaces those with an anonymous server.
+Remote brokers require separate configuration.
 The requirements use PySide6-Essentials, which includes Qt Widgets without the
 unused Qt add-ons and web engine.
 
-The native studio injects keys only when Presentation mode is enabled on the right. Esc leaves fullscreen and F11 toggles it.
+The native studio sends keys for swipes only when Presentation mode is armed. Esc leaves fullscreen and F11 toggles it.
 Selected model, inference thresholds, recording user and last session name are
 remembered locally. On a shared laptop, launch `python -m monitoring.dashboard
 --user partner1` to set the recording user. Without `--user`, the studio uses
 the last saved recording user or the Windows account name.
-Place trusted training `.pkl` artifacts under `models/` and use Refresh model
-library to find them. Select a model to approve its current contents. The studio
+Place trusted training `.pkl` artifacts under `models/` and use **Refresh library**
+to find them. Select a model and click **Load model** to approve its current
+contents. It starts live inference as soon as telemetry arrives. **Start session**
+is for saving recordings. The studio
 remembers the approved SHA-256 fingerprint. A file changed at the same path
 requires fresh approval before loading. Live inference uses the same 55-feature extraction and
 streaming segmentation as training; the confidence and onset controls affect
-laptop testing only. They do not rewrite the model or device firmware. The
+laptop inference only. They do not rewrite the model or device firmware. The
 model's rejection threshold is the reset default. A fixture model is identified
 as such, and synthetic telemetry remains marked synthetic in saved recordings.
 
@@ -62,8 +70,8 @@ approximate 2D gesture trace, not a measured hand position. Start with the IMU
 still so its initial gravity reference is stable. Holding a tilt settles back
 to center. Without
 fresh telemetry, the ball returns to center, turns gray and its trail clears.
-The left inspector also turns gray when telemetry is inactive. Gray means off
-or idle; orange means active/live/recognized. Errors remain red. The native
+The left inspector has a steady gray background. The ball and health readings
+show telemetry state. Errors remain red. The native
 Windows title bar stays visible; there is no extra in-app header.
 Health includes broker and device state, telemetry freshness, actual timestamp
 sample rate, expected rate, gap/invalid-batch counts, inference skips and recent predictions.
@@ -113,39 +121,33 @@ original model prediction. A take needs exactly one detected gesture and a compl
 live prediction. See the [training guide](../training/README.md#hard-examples-and-warm-start)
 to replay these windows.
 
-### Browser presentation host (MQTT)
+### Presentation testing
 
-The wireless firmware runs the exported classifier and publishes gesture events
-over MQTT. The browser host consumes those events, not the studio’s laptop
-predictions. `--serial COM5` remains available for optional USB presentation checks.
+Run `python monitoring/dashboard.py --config monitoring/config.example.json`
+and `python shared/examples/simulate.py` to exercise twist and swipe events over
+loopback MQTT. A twist arms keyboard output on Windows, so focus the app you
+intend to control before running the simulator.
 
-The separate browser host supports native Windows key
-injection using SendInput; it is disabled unless `--enable-keyboard` is supplied.
-No browser extension or administrator rights are needed for ordinary desktop
-apps. Elevated foreground apps may reject input from a normal process.
-One press/release pair is sent immediately per accepted swipe.
+## Local wireless broker
 
-Copy config.example.json to config.json and pass `--config monitoring/config.json`.
-For network MQTT sources, use an authenticated broker on the laptop. Bind the broker
-to the laptop LAN address, allow the port only on the private network firewall,
-and give the device write access to its status/events/telemetry and read access
-to its control topic. Give the host the inverse rights. Keep passwords in ignored
-config files. TLS is supported with the system CA store (`tls: true`).
+Create a dedicated broker certificate with OpenSSL in a private directory:
 
-The optional browser dashboard supports `--serial COM5` for USB. In MQTT mode,
-`python -m monitoring.app --config monitoring/config.json` requires a separate
-MQTT broker and binds its HTTP server only to 127.0.0.1,
-uses same-origin request tokens for mutations,
-and streams bounded history through SSE. No remote hosting or database.
-The native dashboard calls the shared router directly and starts no HTTP server.
-Run one host at a time so gestures are not processed twice.
-The browser dashboard accepts only arrows, PageUp, PageDown and Space for mappings.
-Mappings are not persisted.
+```powershell
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -sha256 -nodes -days 3650 -subj /CN=motioncue-broker -addext subjectAltName=DNS:motioncue-broker -keyout broker-key.pem -out broker.pem
+```
 
-Run `python shared/examples/simulate.py` with the browser host in dry-run mode
-to exercise twist, swipes and other events. Its interactive menu does not expose
-`67`. Never count manual fixture
-events as recognized gestures. Focus the slideshow before actual use.
+In ignored `monitoring/config.json`, set `start_local` and `tls` to `true`.
+Set `tls_cert` and `tls_key` to the certificate and private key paths. Supply
+distinct `username`/`password` and `device_username`/`device_password` pairs.
+Only the dashboard can publish controls, and only the controller can publish
+telemetry and events. Keep firewalls scoped to the controller and TCP port 1883.
+
+Use `wifi_interface` (usually `Wi-Fi`) and the primary SSID as `network_name`
+to bind to the adapter's current IPv4 address and announce it on UDP port 1884.
+The `fallback.wifi_profile` supplies the saved Windows profile and SSID for the
+alternate network. The board verifies the broker certificate after discovery.
+When Windows is already connected to either configured network, the launcher
+tries that network first before switching profiles.
 
 ## 67 gesture effect
 
@@ -155,10 +157,9 @@ four-class models still load but cannot recognize `67`.
 
 In the desktop studio, a confident `67` prediction briefly displays a transparent
 PNG of light-blue Arial Bold “6 7” at screen center for 800 ms. The digits move
-vertically in opposite directions, up to 36 pixels each, while the overlay stays
+vertically in opposite directions, up to about 43 pixels each, while the overlay stays
 centered.
 It does not take focus or send keys. Windows animation preferences are respected.
-Armed device events also trigger the effect; the browser host displays it inside
-its page and respects reduced-motion preferences. Export and flash the new model
-and firmware to recognize the gesture on the controller.
+Armed device events also trigger the effect. Export and flash the new model and
+firmware to recognize the gesture on the controller.
 

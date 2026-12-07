@@ -9,10 +9,13 @@ def test_wireless_control_freshness_and_reconnect(tmp_path):
 #define MOTIONCUE_WIFI_SSID "test"
 #define MOTIONCUE_WIFI_PASSWORD "test-password"
 #define MOTIONCUE_MQTT_URI "mqtt://localhost"
+#define MOTIONCUE_FALLBACK_WIFI_SSID "hotspot"
+#define MOTIONCUE_FALLBACK_WIFI_PASSWORD "hotspot-password"
+#define MOTIONCUE_FALLBACK_MQTT_URI "mqtt://hotspot"
 ''')
     for name in ("esp_event.h", "esp_log.h", "esp_netif.h", "esp_timer.h",
                  "esp_wifi.h", "mqtt_client.h", "nvs_flash.h",
-                 "freertos/FreeRTOS.h", "freertos/queue.h"):
+                 "freertos/FreeRTOS.h", "freertos/queue.h", "freertos/task.h"):
         header = tmp_path / name
         header.parent.mkdir(exist_ok=True)
         header.write_text('#include "esp_wireless_stub.h"\n')
@@ -28,7 +31,10 @@ struct Queue { std::vector<char> data; bool ready=false; };
 using QueueHandle_t = Queue*;
 QueueHandle_t xQueueCreate(int, size_t size) { return new Queue{std::vector<char>(size)}; }
 int xQueueOverwrite(Queue* q, const void* v) {memcpy(q->data.data(),v,q->data.size());q->ready=true;return 1;}
+int xQueueSend(Queue* q, const void* v, int) {if(q->ready)return 0;return xQueueOverwrite(q,v);}
 int xQueueReceive(Queue* q, void* v, int) {if(!q->ready)return 0;memcpy(v,q->data.data(),q->data.size());q->ready=false;return 1;}
+int xTaskCreate(void (*)(void*),const char*,int,void*,int,void*){return 1;}
+constexpr int pdPASS=1, portMAX_DELAY=1000;
 constexpr int pdTRUE=1, ESP_OK=0, ESP_ERR_NO_MEM=-1, WIFI_EVENT=1,
     WIFI_EVENT_STA_START=2, WIFI_EVENT_STA_DISCONNECTED=3, ESP_EVENT_ANY_ID=-1,
     MQTT_EVENT_CONNECTED=4, MQTT_EVENT_DISCONNECTED=5, MQTT_EVENT_ERROR=6,
@@ -53,7 +59,8 @@ struct Event {int msg_id=1;Error* error_handle=nullptr;bool retain=false;int cur
 using esp_mqtt_event_handle_t=Event*;
 int64_t now=0;
 int64_t esp_timer_get_time(){return now;}
-int nvs_flash_init(){return 0;}
+int nvs_result=0;
+int nvs_flash_init(){return nvs_result;}
 int esp_netif_init(){return 0;}
 int esp_event_loop_create_default(){return 0;}
 void* esp_netif_create_default_wifi_sta(){return reinterpret_cast<void*>(1);}
@@ -63,11 +70,15 @@ template<class... T> int esp_event_handler_register(T...){return 0;}
 int esp_wifi_set_mode(int){return 0;}
 int esp_wifi_set_config(int,wifi_config_t*){return 0;}
 int esp_wifi_start(){return 0;}
+int esp_wifi_stop(){return 0;}
 int esp_wifi_set_ps(int){return 0;}
 int esp_wifi_connect(){return 0;}
 esp_mqtt_client_handle_t esp_mqtt_client_init(esp_mqtt_client_config_t*){return reinterpret_cast<void*>(1);}
 template<class... T> int esp_mqtt_client_register_event(T...){return 0;}
 int esp_mqtt_client_start(void*){return 0;}
+int esp_mqtt_client_stop(void*){return 0;}
+const char* broker_uri;
+int esp_mqtt_client_set_uri(void*,const char* uri){broker_uri=uri;return 0;}
 int subscribe_result=1;
 int esp_mqtt_client_subscribe(void*,const char*,int){return subscribe_result;}
 int publications=0,publish_result=0;
@@ -78,8 +89,10 @@ int esp_mqtt_client_publish(void*,const char*,const char*,int,int qos,bool retai
     source = Path("firmware/src/wireless.cpp").resolve().as_posix()
     executable = compile_cpp(tmp_path, f'#include "{source}"\n' + '''
 int main(){
-motioncue::wireless_start("controller01");
+nvs_result=-1;assert(!motioncue::wireless_start("controller01"));
+nvs_result=0;assert(motioncue::wireless_start("controller01"));
 char line[1024];
+auto drain=[](){Outbound msg;if(xQueueReceive(outgoing,&msg,0))publish_one(msg);};
 auto connect=[](){
 mqtt_event(nullptr,0,MQTT_EVENT_CONNECTED,nullptr);assert(!connected);
 char granted=0;Event ack;ack.data=&granted;ack.data_len=1;
@@ -103,13 +116,13 @@ assert(motioncue::wireless_control(line));assert(!strcmp(line,"latest"));
 receive();mqtt_event(nullptr,0,MQTT_EVENT_DISCONNECTED,nullptr);connect();
 assert(motioncue::wireless_reset());assert(!motioncue::wireless_control(line));
 receive();assert(motioncue::wireless_control(line));
-motioncue::wireless_send("status","{}");assert(publications==1);
+motioncue::wireless_send("status","{}");assert(publications==0);drain();assert(publications==1);
 wifi_event(nullptr,0,WIFI_EVENT_STA_DISCONNECTED,nullptr);
 motioncue::wireless_send("events","{}");assert(publications==1);
 assert(motioncue::wireless_reset());connect();
 motioncue::wireless_send("events","{}");assert(publications==1);
 assert(motioncue::wireless_reset());publish_result=-1;
-motioncue::wireless_send("status","{}");assert(motioncue::wireless_reset());
+motioncue::wireless_send("status","{}");drain();assert(motioncue::wireless_reset());
 assert(!connected);
 subscribe_result=-1;mqtt_event(nullptr,0,MQTT_EVENT_CONNECTED,nullptr);assert(!connected);
 subscribe_result=1;mqtt_event(nullptr,0,MQTT_EVENT_CONNECTED,nullptr);
@@ -119,8 +132,16 @@ assert(motioncue::wireless_reset());
 Error error;error.error_type=MQTT_ERROR_TYPE_CONNECTION_REFUSED;error.connect_return_code=4;
 Event refusal;refusal.error_handle=&error;mqtt_event(nullptr,0,MQTT_EVENT_ERROR,&refusal);
 assert(!connected);publish_result=0;connect();assert(motioncue::wireless_reset());
-motioncue::wireless_send("status","{}");assert(connected);
+motioncue::wireless_send("status","{}");drain();assert(connected);
+motioncue::wireless_send("status","{}");now+=300001;drain();assert(publications==3);
+assert(!strcmp(broker_uri,"mqtt://localhost"));
+assert(!motioncue::wireless_poll(true));
+now+=8000000;assert(!motioncue::wireless_poll(false));
+assert(!strcmp(broker_uri,"mqtt://hotspot"));
+now+=8000000;assert(motioncue::wireless_poll(false));
+assert(!strcmp(broker_uri,"mqtt://localhost"));
 delete controls;
+delete outgoing;
 }
 ''', includes=[tmp_path])
     run(executable, [])

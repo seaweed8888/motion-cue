@@ -44,6 +44,20 @@ def test_67_effect_obeys_arming_and_never_sends_keys(live):
     assert not keyboard.keys
 
 
+def test_local_model_owns_presentation_keys(live):
+    router, base, _, keyboard = live
+    router.local_inference = True
+    keyboard.enabled = True
+    router.receive("events", dict(base, seq=1, gesture="twist", armed=True))
+    assert router.receive("events", dict(base, seq=2, gesture="swipe_left", armed=True)) == "suppressed"
+    assert router.receive("events", dict(base, seq=3, gesture="67", armed=True)) == "suppressed"
+    assert router.local_gesture("swipe_right") == "suppressed"
+    assert router.local_gesture("twist") == "mode-change"
+    assert router.local_gesture("swipe_right") == "dry-run"
+    assert router.local_gesture("67") == "effect"
+    assert keyboard.keys == ["Right"]
+
+
 def test_expired_retained_reconnect(live):
     r,b,now,k = live
     assert r.receive("events",dict(b,seq=1,gesture="twist",armed=True),True) == "invalid"

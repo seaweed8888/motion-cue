@@ -1,7 +1,25 @@
 import json
+import os
 from pathlib import Path
 from ntpath import isreserved
 import re
+from tempfile import NamedTemporaryFile
+
+
+def save_new_json(path, doc, *, indent=None):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                   suffix=".partial", delete=False)
+    try:
+        with temporary as stream:
+            json.dump(doc, stream, indent=indent)
+        if os.name == "nt":
+            os.rename(temporary.name, path)
+        else:
+            os.link(temporary.name, path)
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
 
 
 def session_name(value):

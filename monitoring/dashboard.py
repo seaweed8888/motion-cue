@@ -2,14 +2,17 @@
 import argparse
 from collections import deque
 from getpass import getuser
+from hashlib import sha256
 import json
 import math
 from pathlib import Path
+import subprocess
 import sys
+from tempfile import gettempdir
 import threading
 import time
 
-from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QLockFile, QPointF, QRectF, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout,
@@ -20,11 +23,12 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from monitoring.six_seven import SixSevenOverlay
-from monitoring.event_router import Router
+from monitoring.event_router import PresentationMode, Router
 from monitoring.keyboard_output import Keyboard
-from monitoring.local_broker import run_with_broker
+from monitoring.local_broker import has_local_address, run_with_broker, wifi_endpoint
 from monitoring.live import FEATURE_VERSION, LABELS, ROOT, LiveMonitor, ModelApprovalRequired, saved_episodes
 from monitoring.mqtt_listener import Listener
+from monitoring.serial_listener import SerialListener
 from training.session_paths import session_name
 
 
@@ -159,6 +163,7 @@ class TiltView(QWidget):
 
 
 class Dashboard(QWidget):
+    transport_changed = Signal(str)
     task_finished = Signal(str, object)
 
     def __init__(self, router, monitor=None, settings=None, *, user=None):
@@ -170,6 +175,12 @@ class Dashboard(QWidget):
         self.six_seven = SixSevenOverlay(self)
         self._last_effect_prediction = None
         self._last_effect_event = None
+        self.presentation_mode = PresentationMode()
+        self._transport_name = "—"
+        self._live_transport = None
+        self._last_sample_age = None
+        self._samples_received = 0
+        self._model_library_loaded = False
         self.settings = settings if settings is not None else QSettings("MotionCue", "Studio")
         self.recording_user = user if user is not None else self.settings.value("user") or getuser()
         self.active_session = None
@@ -196,12 +207,21 @@ class Dashboard(QWidget):
         self.models = QComboBox()
         self.models.setAccessibleName("Local trained model")
         self.models.addItem("Choose a model…", "")
-        self.models.currentIndexChanged.connect(lambda _: self.load_selected_model(confirm=True))
         left_layout.addWidget(self.models)
-        self.reload = QPushButton("Refresh model library")
+        model_actions = QHBoxLayout()
+        self.load_model = QPushButton("Load model")
+        self.load_model.setObjectName("primary")
+        self.load_model.setEnabled(False)
+        self.load_model.clicked.connect(lambda: self.load_selected_model(confirm=True))
+        self.models.currentIndexChanged.connect(self.refresh_model_action)
+        model_actions.addWidget(self.load_model)
+        self.reload = QPushButton("Refresh library")
+        self.reload.setAccessibleName("Refresh model library")
         self.reload.setObjectName("quiet")
         self.reload.clicked.connect(self.refresh_models)
-        left_layout.addWidget(self.reload, alignment=Qt.AlignmentFlag.AlignLeft)
+        model_actions.addWidget(self.reload)
+        model_actions.addStretch()
+        left_layout.addLayout(model_actions)
         self.model_info = text_label("No model loaded. Add a trained .pkl to models/.", "modelState")
         left_layout.addWidget(self.model_info)
         self.divider(left_layout)
@@ -290,11 +310,6 @@ class Dashboard(QWidget):
         center = QVBoxLayout(middle)
         center.setContentsMargins(32, 28, 32, 24)
         center.setSpacing(12)
-        title = QHBoxLayout()
-        title.addStretch()
-        self.signal = text_label("Waiting for device", "pill")
-        title.addWidget(self.signal)
-        center.addLayout(title)
         self.prediction = text_label("Idle", "prediction")
         self.prediction.setAlignment(Qt.AlignmentFlag.AlignCenter)
         center.addWidget(self.prediction)
@@ -314,30 +329,28 @@ class Dashboard(QWidget):
         body.addWidget(middle, 1)
         right, right_layout = self.panel("health", 292)
         body.addWidget(right)
-        self.presentation = QPushButton("Presentation mode · Off")
-        self.presentation.setObjectName("presentationToggle")
-        self.presentation.setCheckable(True)
-        self.presentation.setAccessibleName("Enable presentation keyboard injection")
-        self.presentation.setToolTip("Enable, focus your slideshow, then twist to arm. Requires a trained firmware model.")
-        self.presentation.toggled.connect(self.toggle_presentation)
+        self.presentation = text_label("Presentation mode · Off", "presentationStatus")
+        self.presentation.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.presentation.setToolTip("Twist to turn Presentation mode on or off.")
         right_layout.addWidget(self.presentation)
         self.divider(right_layout)
         right_layout.addWidget(text_label("Connection & health", "section"))
         right_layout.addWidget(text_label(router.device_id, "muted"))
         self.metrics = {}
-        for group in (("MQTT Broker", "Controller", "Telemetry"),
+        for group in (("Transport", "Connection", "Controller", "Telemetry"),
                       ("Sample rate", "Expected rate", "Last sample", "Samples received"),
                       ("Data gaps", "Invalid batches", "Inference skips", "Device mode"),
                       ("Last gesture", "Confidence", "Feature version")):
             self.divider(right_layout)
             for name in group:
                 line = QHBoxLayout()
-                line.addWidget(text_label("Connection" if name == "MQTT Broker" else name, "muted"))
+                line.addWidget(text_label(name, "muted"))
                 value = text_label("—", "metric")
                 value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 line.addWidget(value)
                 self.metrics[name] = value
                 right_layout.addLayout(line)
+        self.transport_changed.connect(self.set_transport)
         right_layout.addStretch()
         self.fullscreen_button = QPushButton("Fullscreen")
         self.fullscreen_button.setObjectName("quiet")
@@ -411,11 +424,14 @@ class Dashboard(QWidget):
         if self._jobs & {"library", "model"}:
             return
         self.models.setEnabled(False)
+        self.load_model.setEnabled(False)
         self.reload.setEnabled(False)
         self.run_task("library", lambda: sorted((ROOT / "models").rglob("*.pkl")))
 
     def populate_models(self, paths):
-        selected = self.models.currentData() or self.settings.value("model", "")
+        first_scan = not self._model_library_loaded
+        self._model_library_loaded = True
+        selected = self.settings.value("model", "") if first_scan else self.models.currentData()
         self.models.blockSignals(True)
         self.models.clear()
         self.models.addItem("Choose a model…", "")
@@ -424,24 +440,38 @@ class Dashboard(QWidget):
         index = self.models.findData(selected)
         self.models.setCurrentIndex(max(0, index))
         self.models.blockSignals(False)
-        self.load_selected_model()
+        if first_scan and index > 0 and selected:
+            self.load_selected_model()
+        self.refresh_model_action()
+
+    def refresh_model_action(self):
+        selected = self.models.currentData()
+        self.load_model.setText("Unload model" if not selected and self.monitor.model is not None else "Load model")
+        self.load_model.setEnabled(bool(selected or self.monitor.model is not None)
+                                   and self.models.isEnabled() and not self._jobs & {"model", "library"})
 
     def load_selected_model(self, *, confirm=False):
+        if self._jobs & {"model", "library"}:
+            return
         path = self.models.currentData()
-        self.monitor.clear_model()
         if not path:
+            self.monitor.clear_model()
             self.model_info.setText("No model loaded. Add a trained .pkl to models/.")
             if confirm:
                 self.settings.remove("model")
                 self.settings.remove("model_sha256")
+            self.refresh()
             return
         digest = (self.settings.value("model_sha256", "") or "") if path == self.settings.value("model", "") else ""
         self.start_model_load(path, digest, confirm)
 
     def start_model_load(self, path, digest, confirm):
+        with self.router.lock:
+            self.router.keyboard.enabled = False
         self._model_request = path, digest, confirm
         self.model_info.setText("Loading model…")
         self.models.setEnabled(False)
+        self.load_model.setEnabled(False)
         self.reload.setEnabled(False)
         for control in (self.threshold, self.acceleration, self.rotation):
             control.setEnabled(False)
@@ -480,16 +510,15 @@ class Dashboard(QWidget):
                     QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
                 self.start_model_load(path, result.digest, confirm=True)
                 return
-            self.models.blockSignals(True)
-            self.models.setCurrentIndex(0)
-            self.models.blockSignals(False)
-            self.model_info.setText("Select the model to approve its current contents.")
+            self.model_info.setText("Click Load model to approve its current contents." if self.monitor.model is None
+                                    else f"Live inference · {self.monitor.model_path.name}")
         elif isinstance(result, Exception):
             action = dict(library="scan models", model="load model", save="save take",
                           analyze="review mining take", session="start session")
             self.error.setText(f"Could not {action[kind]}: {result}")
             if kind == "model":
-                self.model_info.setText("Model could not be loaded. Choose another model.")
+                self.model_info.setText("Model could not be loaded." if self.monitor.model is None
+                                        else f"Live inference · {self.monitor.model_path.name}")
             self._close_after_save = False
         elif kind == "library":
             self.populate_models(result)
@@ -501,7 +530,7 @@ class Dashboard(QWidget):
             self.threshold.setValue(confidence if same_model else self.monitor.threshold)
             self.apply_thresholds()
             self.model_info.setText("Fixture model · test only" if self.monitor.synthetic_model
-                                    else f"Model ready · {len(self.monitor.model.classes_)} classes · 55 features")
+                                    else f"Live inference · {self.monitor.model_path.name}")
             self.settings.setValue("model", str(result[0]))
             self.settings.setValue("model_sha256", digest)
             self.error.clear()
@@ -585,7 +614,8 @@ class Dashboard(QWidget):
     def start_recording(self):
         if self.active_session is None:
             return
-        self.presentation.setChecked(False)
+        with self.router.lock:
+            self.router.keyboard.enabled = False
         try:
             self.monitor.start_recording(self.recording_user, self.active_session, self.record_label.currentData(),
                                          mode=self.collection_mode.currentData())
@@ -623,60 +653,130 @@ class Dashboard(QWidget):
         self.refresh()
         (self.record if self.record.isEnabled() else self.session_button).setFocus()
 
+    def set_transport(self, name):
+        self._transport_name = name
+        if not self._closed:
+            self.refresh()
+
     def refresh(self):
-        host, live = self.router.snapshot(), self.monitor.snapshot()
-        if self.presentation.isChecked() and (not host["broker"] or not host["keyboard_enabled"] or live["recording_state"] != "idle"):
-            self.presentation.setChecked(False)
-        self.presentation.setEnabled(sys.platform == "win32" and host["broker"] and live["recording_state"] == "idle")
-        if not host["broker"] and live["online"]:
-            self.monitor.disconnected()
-            live = self.monitor.snapshot()
-        if self.sidebar.property("powered") != live["online"]:
-            for widget in (self.sidebar, *self.sidebar.findChildren(QWidget)):
-                style_state(widget, "powered", live["online"])
+        with self.monitor.lock, self.router.lock:
+            uses_local_model = self.monitor.model is not None and not self.monitor.synthetic_model
+            self.router.local_inference = uses_local_model
+            host, live = self.router.snapshot(), self.monitor.snapshot()
+            if not host["broker"] and live["online"]:
+                self.monitor.disconnected()
+                live = self.monitor.snapshot()
+            ready = host["broker"] and (live["online"] if uses_local_model else host["online"])
+            now = self.router.clock()
+            mode = self.presentation_mode
+            mode.observe_connection(ready, now)
+            can_send = ready and live["recording_state"] == "idle" and "model" not in self._jobs
+            self.router.local_armed = ready and uses_local_model and mode.enabled
+            self.router.keyboard.enabled = can_send and mode.enabled and sys.platform == "win32"
+            new_prediction = live["predicted_at"] != self._last_effect_prediction
+            outcome = None
+            local_effect = live["prediction"] == "67" and new_prediction
+            if uses_local_model:
+                local_effect = False
+                if ready and new_prediction and "model" not in self._jobs:
+                    outcome = self.router.local_gesture(live["prediction"].lower().replace(" ", "_"))
+                    if outcome == "executed":
+                        self.monitor.rearm_after_key()
+                    elif outcome == "mode-change":
+                        mode.enabled = self.router.local_armed
+                        self.router.keyboard.enabled = can_send and mode.enabled and sys.platform == "win32"
+                    local_effect = outcome == "effect"
+            event = host["history"][0] if host["history"] else None
+            new_event = (host["online"] and event and event is not self._last_effect_event
+                         and event["session"] == host["session"] and now - event["received_at"] < 1.5)
+            if ready and not uses_local_model:
+                if new_event and event["gesture"] == "twist":
+                    mode.enabled = not mode.enabled
+                    self.router.keyboard.enabled = can_send and mode.enabled and sys.platform == "win32"
+                pending = self.router.pending
+                if mode.enabled != (pending["armed"] if pending else self.router.armed):
+                    self.router.command(mode.enabled)
+            device_effect = new_event and event["gesture"] == "67" and event["outcome"] == "effect"
+            self._last_effect_prediction = live["predicted_at"]
+            self._last_effect_event = event
+            host = self.router.snapshot()
+        self.presentation.setText(f"Presentation mode · {'On' if mode.enabled else 'Off'}")
+        style_state(self.presentation, "active", mode.enabled)
         style_state(self.model_info, "active", self.monitor.model is not None)
-        self.signal.setText("Live telemetry" if live["online"] else "Waiting for device")
-        style_state(self.signal, "live", live["online"])
-        self.prediction.setText(live["prediction"])
-        local_effect = live["prediction"] == "67" and live["predicted_at"] != self._last_effect_prediction
-        event = host["history"][0] if host["history"] else None
-        device_effect = event and event["gesture"] == "67" and event["outcome"] == "effect" and event is not self._last_effect_event
+        if outcome == "input-error":
+            self.error.setText("Could not send a presentation key. Check the foreground app permissions.")
         if local_effect or device_effect:
             self.six_seven.flash()
-        self._last_effect_prediction = live["predicted_at"]
-        self._last_effect_event = event
-        active_prediction = live["online"] and live["prediction"] not in ("Idle", "Other")
+        model_gesture = next((item for item in live["history"] if item["gesture"] != "Other"), None)
+        firmware_predictions = [
+            {**item, "gesture": item["gesture"].replace("_", " ").capitalize(), "confidence": None}
+            for item in host["history"] if item["session"] == host["session"] and item["gesture"] != "other"
+        ] if host["online"] else []
+        firmware_event = firmware_predictions[0] if firmware_predictions else None
+        last_detection = model_gesture
+        if firmware_event and (model_gesture is None
+                               or firmware_event["received_at"] > model_gesture["received_at"]):
+            last_detection = firmware_event
+        last_gesture = last_detection["gesture"] if last_detection else "—"
+        confidence = last_detection["confidence"] if last_detection else None
+        prediction = "Idle"
+        info = ""
+        if live["online"] or host["online"]:
+            if last_detection and self.monitor.clock() - last_detection["received_at"] < 2:
+                prediction = last_gesture
+            elif live["prediction"] == "Other" or (host["online"] and event
+                     and event["session"] == host["session"] and self.router.clock() - event["received_at"] < 2):
+                prediction, info = "Unrecognized", "Motion detected"
+        self.prediction.setText(prediction)
+        active_prediction = prediction == last_gesture
         style_state(self.prediction, "active", active_prediction)
-        info = f"{live['confidence']:.0%} confidence" if active_prediction else ""
+        if active_prediction and confidence is not None:
+            info = f"{confidence:.0%} confidence"
         self.prediction_info.setText(info)
         self.prediction_info.setVisible(bool(info))
         self.tilt.set_motion(*self.motion_pose())
         self.angles.setText(f"Roll  {live['roll']:+.1f}°      Pitch  {live['pitch']:+.1f}°"
                             if live["online"] else "Roll  —      Pitch  —")
-        values = {"MQTT Broker": "Connected" if host["broker"] else "Offline",
+        if live["online"]:
+            self._live_transport = self._transport_name
+            self._last_sample_age = live["age"]
+            self._samples_received = live["total"]
+        disconnected = not live["online"] and self._live_transport not in (None, "—")
+        transport = f"{self._live_transport} · Disconnected" if disconnected else self._transport_name
+        armed = host["local_armed"] if host["local_inference"] else host["online"] and host["armed"]
+        values = {"Transport": transport, "Connection": "Connected" if host["broker"] else "Offline",
                   "Controller": "Connected" if host["online"] else "Waiting",
                   "Telemetry": "Streaming" if live["online"] else "No signal",
                   "Sample rate": f"{live['rate']:.1f} Hz" if live["online"] else "—",
                   "Expected rate": f"{live['nominal']:g} Hz" if live["nominal"] else "—",
-                  "Last sample": f"{live['age']:.1f}s ago" if live["age"] is not None else "—",
-                  "Samples received": f"{live['total']:,}", "Data gaps": str(live["gaps"]),
+                  "Last sample": f"{self._last_sample_age:.1f}s ago" if self._last_sample_age is not None else "—",
+                  "Samples received": f"{self._samples_received:,}", "Data gaps": str(live["gaps"]),
                   "Invalid batches": str(live["invalid"]),
                   "Inference skips": str(live["inference_skips"]),
-                  "Device mode": "Armed" if host["online"] and host["armed"] else "Disarmed",
-                  "Last gesture": live["history"][0]["gesture"] if live["history"] else "—",
-                  "Confidence": f"{live['confidence']:.0%}" if live["confidence"] is not None else "—",
+                  "Device mode": "Armed" if armed else "Disarmed",
+                  "Last gesture": last_gesture,
+                  "Confidence": f"{confidence:.0%}" if confidence is not None else "—",
                   "Feature version": str(FEATURE_VERSION)}
         for name, value in values.items():
             self.metrics[name].setText(value)
-            accent = ((name in ("MQTT Broker", "Controller", "Telemetry", "Device mode")
+            accent = ((name in ("Connection", "Controller", "Telemetry", "Device mode")
                        and value in ("Connected", "Streaming", "Armed"))
                       or (name == "Sample rate" and live["online"])
                       or (name in ("Last gesture", "Confidence") and active_prediction))
-            warning = name in ("Data gaps", "Invalid batches", "Inference skips") and value != "0"
+            warning = ((name in ("Data gaps", "Invalid batches", "Inference skips") and value != "0")
+                       or (name == "Transport" and disconnected))
             style_state(self.metrics[name], "accent", accent or warning)
-        self.history.setText("\n".join(f"{item['time']}     {item['gesture']}     {item['confidence']:.0%}"
-                                      for item in live["history"][:3])
-                             or "")
+        recent = live["history"] + [
+            item for item in firmware_predictions[:3]
+            if not any(local["gesture"] == item["gesture"] and abs(local["received_at"] - item["received_at"]) < .35
+                       for local in live["history"])
+        ]
+        recent.sort(key=lambda item: item["received_at"], reverse=True)
+        self.history.setText("\n".join(
+            f"{item['time']}     {item['gesture']}     "
+            + (f"{item['confidence']:.0%}" if item["confidence"] is not None else "Controller")
+            for item in recent[:3]
+        ))
         state = live["recording_state"]
         idle, review, saving = state == "idle", state == "review", "save" in self._jobs
         opening = "session" in self._jobs
@@ -698,6 +798,7 @@ class Dashboard(QWidget):
         if not self._jobs & {"library", "model"}:
             self.models.setEnabled(idle)
             self.reload.setEnabled(idle)
+        self.refresh_model_action()
         for control in (self.threshold, self.acceleration, self.rotation, self.reset):
             control.setEnabled(idle and "model" not in self._jobs)
         self.record.setVisible(state == "idle")
@@ -734,12 +835,6 @@ class Dashboard(QWidget):
         self.notice.setVisible(bool(self.notice.text()))
         self.fullscreen_button.setText("Exit fullscreen" if self.isFullScreen() else "Fullscreen")
         style_state(self.fullscreen_button, "active", self.isFullScreen())
-
-    def toggle_presentation(self, enabled):
-        with self.router.lock:
-            self.router.reset()
-            self.router.keyboard = Keyboard(enabled)
-        self.presentation.setText("Presentation mode · On" if enabled else "Presentation mode · Off")
 
     def toggle_fullscreen(self):
         if self.isFullScreen():
@@ -778,7 +873,8 @@ class Dashboard(QWidget):
                 return
             else:
                 self.monitor.discard_recording()
-        self.presentation.setChecked(False)
+        with self.router.lock:
+            self.router.keyboard.enabled = False
         self.timer.stop()
         self.six_seven.hide()
         self.tilt.animation.stop()
@@ -788,43 +884,148 @@ class Dashboard(QWidget):
         event.accept()
 
 
+WIFI_TIMEOUT = 5
+ALTERNATE_WIFI_TIMEOUT = 18
+WIFI_PROFILE_RETRY = 4
+WIFI_OUTAGE_WINDOW = 30
+USB_RETRY_TIMEOUT = 8
+
+
+def try_wireless(networks, usb, monitor, transport_changed):
+    if len(networks) > 1:
+        networks = sorted(networks, key=lambda entry: not (
+            entry[0].get("wifi_interface") and wifi_endpoint(entry[0])))
+    for config, mqtt in networks:
+        if usb.stop_event.is_set():
+            return
+        profile = config.get("wifi_profile")
+        transport_changed(profile or config.get("network_name") or "Wi-Fi / MQTT")
+        next_profile_attempt = 0
+        timeout = ALTERNATE_WIFI_TIMEOUT if len(networks) > 1 else WIFI_TIMEOUT
+        wifi = threading.Thread(target=run_with_broker, args=(config, mqtt), daemon=True)
+        wifi.start()
+        deadline = time.monotonic() + timeout
+        was_online = False
+        last_outage = float("-inf")
+        try:
+            while wifi.is_alive() and not usb.stop_event.wait(.1):
+                now = time.monotonic()
+                if profile and sys.platform == "win32" and now >= next_profile_attempt:
+                    if config.get("start_local") and (wifi_endpoint(config) if config.get("wifi_interface")
+                                                      else has_local_address(config["broker"])):
+                        profile = None
+                    else:
+                        try:
+                            result = subprocess.run(["netsh", "wlan", "connect", f"name={profile}"],
+                                                    capture_output=True, timeout=5,
+                                                    creationflags=subprocess.CREATE_NO_WINDOW)
+                            if result.returncode == 0 and not config.get("start_local"):
+                                profile = None
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
+                    next_profile_attempt = now + WIFI_PROFILE_RETRY
+                live = monitor.snapshot()
+                if live["online"] and live["rate"] >= .8 * live["nominal"]:
+                    was_online = True
+                    deadline = time.monotonic() + WIFI_TIMEOUT
+                elif time.monotonic() >= deadline:
+                    break
+                elif was_online:
+                    was_online = False
+                    if now - last_outage < WIFI_OUTAGE_WINDOW:
+                        break
+                    last_outage = now
+        finally:
+            mqtt.stop_event.set()
+            wifi.join()
+            mqtt.close()
+        monitor.disconnected()
+        with mqtt.router.lock:
+            mqtt.router.keyboard.enabled = False
+def run_with_usb_fallback(networks, usb, monitor, transport_changed):
+    while not usb.stop_event.is_set():
+        try_wireless(networks, usb, monitor, transport_changed)
+        if usb.stop_event.is_set():
+            break
+        transport_changed("USB")
+        usb.run(idle_timeout=USB_RETRY_TIMEOUT)
+        if not usb.stop_event.is_set():
+            networks = [(config, Listener(config, listener.router, telemetry=monitor.receive,
+                                         disconnected=monitor.disconnected))
+                        for config, listener in networks]
+
+
+def controller_transport(config_path, serial):
+    local_config = Path(__file__).with_name("config.json")
+    config_path = config_path or (local_config if local_config.is_file()
+                                  else local_config.with_name("config.example.json"))
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    router = Router(config["device_id"], Keyboard())
+    monitor = LiveMonitor(config["device_id"])
+    usb = SerialListener(serial or "auto", router, monitor)
+    networks = []
+    if not serial:
+        fallback = config.get("fallback")
+        candidates = [config, {**config, **fallback}] if fallback else [config]
+        networks = [(candidate, Listener(candidate, router, telemetry=monitor.receive,
+                                          disconnected=monitor.disconnected))
+                    for candidate in candidates]
+    return router, monitor, usb, networks
+
+
+def start_transport(networks, usb, monitor, transport_changed):
+    worker = (threading.Thread(target=run_with_usb_fallback,
+                               args=(networks, usb, monitor, transport_changed), daemon=True)
+              if networks else threading.Thread(target=usb.run, daemon=True))
+    worker.start()
+    return worker
+
+
+def lock_controller(device_id):
+    if not isinstance(device_id, str) or not device_id:
+        raise ValueError("device_id must be a nonempty string")
+    key = sha256(device_id.encode("utf-8")).hexdigest()
+    path = Path(gettempdir()) / f"motioncue-controller-{key}.lock"
+    lock = QLockFile(str(path))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        if lock.error() == QLockFile.LockError.LockFailedError:
+            raise RuntimeError(f"Motion Cue is already running for {device_id}. Close the other dashboard or main.py.")
+        raise RuntimeError(f"Could not lock the controller for {device_id}: {lock.error().name}")
+    return lock
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Open the Motion Cue desktop IMU and model studio")
-    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.example.json"))
+    parser.add_argument("--config", type=Path, help="Use this device and MQTT broker configuration")
     parser.add_argument("--user", help="Recording user ID. Defaults to the saved user or Windows account.")
     parser.add_argument("--serial", metavar="PORT", nargs="?", const="auto",
-                        help="Read the ESP32 over USB (COMx, or auto-detect with no value)")
+                        help="Use USB directly, with an optional port such as COM5")
     args = parser.parse_args(argv)
     if args.user is not None and not args.user.strip():
         parser.error("--user requires a nonblank recording user ID")
     try:
-        config = json.loads(args.config.read_text(encoding="utf-8"))
-        router = Router(config["device_id"], Keyboard())
-        monitor = LiveMonitor(config["device_id"])
-        if args.serial:
-            from monitoring.serial_listener import SerialListener
-            listener = SerialListener(args.serial, router, monitor)
-        else:
-            listener = Listener(config, router, telemetry=monitor.receive, disconnected=monitor.disconnected)
+        router, monitor, usb, networks = controller_transport(args.config, args.serial)
+        controller_lock = lock_controller(router.device_id)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         parser.error(str(exc))
     app = QApplication(sys.argv[:1])
     app.setStyle("Fusion")
     app.setFont(QFont("Segoe UI", 10))
     window = Dashboard(router, monitor, user=args.user.strip() if args.user else None)
-    worker = (threading.Thread(target=listener.run, daemon=True) if args.serial else
-              threading.Thread(target=run_with_broker, args=(config, listener), daemon=True))
-    worker.start()
+    window.transport_changed.emit((networks[0][0].get("network_name") or "Wi-Fi / MQTT") if networks else "USB")
+    worker = start_transport(networks, usb, monitor, window.transport_changed.emit)
     try:
         window.showMaximized()
         return app.exec()
     finally:
         window.timer.stop()
         window.tilt.animation.stop()
-        monitor.clear_model()
-        listener.stop_event.set()
+        usb.stop_event.set()
         worker.join()
-        listener.close()
+        usb.close()
+        monitor.clear_model()
+        controller_lock.unlock()
 
 
 if __name__ == "__main__":

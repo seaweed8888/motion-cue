@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="440" viewBox="0 0 1100 440" role="img" aria-labelledby="title desc">
-<title id="title">Motion Cue implemented component flow</title><desc id="desc">MPU6050 over I2C to ESP32-S3 firmware running the final Random Forest. USB JSON connects directly to the Windows studio. Alternatively the same board connects over Wi-Fi through a LAN MQTT broker to either the studio or browser host. Training exports a model back to firmware.</desc>
+<title id="title">Motion Cue implemented component flow</title><desc id="desc">MPU6050 over I2C to ESP32-S3 firmware running the final Random Forest. USB JSON connects directly to the Windows studio. The same studio can also connect over Wi-Fi through a LAN MQTT broker. Training exports a model back to firmware.</desc>
 <rect width="1100" height="440" fill="#101915"/>
 <g font-family="sans-serif" fill="#edf3ea" text-anchor="middle">
 <text x="550" y="35" font-size="23">Motion Cue · current data paths</text>
@@ -12,6 +12,6 @@
 <text x="390" y="240" font-size="18">Training CLI</text><text x="390" y="266" font-size="13">Segment → 55 features → forest</text>
 <text x="390" y="191" font-size="13">↑ Export header; rebuild + flash</text><text x="790" y="245" font-size="14">← Saved recordings / model loading →</text>
 <text x="150" y="361" font-size="16">Same ESP32-S3 · Wi-Fi</text><text x="150" y="384" font-size="12">Final model classifies on device</text><text x="310" y="372">⇄</text><text x="440" y="372" font-size="17">LAN MQTT broker</text><text x="565" y="372">⇄</text>
-<text x="835" y="359" font-size="17">Studio OR browser host</text><text x="835" y="384" font-size="13">Armed swipe → Windows key; 67 → effect</text>
+<text x="835" y="359" font-size="17">Windows studio</text><text x="835" y="384" font-size="13">Armed swipe → Windows key; 67 → effect</text>
 <text x="550" y="425" font-size="13">Select USB or Wi-Fi/MQTT in firmware config · final model exported · physical validation pending</text>
 </g></svg>

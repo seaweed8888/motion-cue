@@ -11,7 +11,7 @@ from sklearn.metrics import f1_score
 import yaml
 from .features import extract, FEATURE_VERSION, FEATURE_COUNT
 from .augment import augment_features
-from .preprocess import check_unique_events, read_event_sources
+from .preprocess import check_unique_events, event_window_key, read_event_sources
 from .report import predict_labels, save_confusion_comparison
 from .session_paths import check_session_spelling, session_key
 
@@ -192,6 +192,7 @@ def main():
         events.extend(doc["events"])
         misses.extend(doc.get("missed_annotations", []))
     check_unique_events(events)
+    labels_by_window = {event_window_key(event): event["label"] for event in events} if args.hard_examples else {}
     splits = json.loads(Path(args.splits).read_text())
     for source in args.hard_examples or ():
         path = Path(source)
@@ -204,6 +205,9 @@ def main():
                 raise ValueError("Hard examples must belong to training sessions")
             if event["label"] not in range(5):
                 raise ValueError("Hard examples need a reviewed label from 0 to 4")
+            window = event_window_key(event)
+            if labels_by_window.setdefault(window, event["label"]) != event["label"]:
+                raise ValueError(f"Conflicting labels for recording {window[0]} at {window[1]}–{window[2]} s")
         events += extra
     synthetic_data = any(e.get("synthetic") for e in (*events, *misses))
     if synthetic_data and not args.allow_synthetic:

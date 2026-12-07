@@ -38,8 +38,9 @@ class SerialListener:
         except (ValueError, TypeError, RecursionError):
             self.monitor.receive(None)
 
-    def run(self):
-        while not self.stop_event.is_set():
+    def run(self, idle_timeout=None):
+        deadline = time.monotonic() + idle_timeout if idle_timeout is not None else None
+        while not self.stop_event.is_set() and (deadline is None or time.monotonic() < deadline):
             try:
                 port = resolve_port(self.port)
                 with serial.Serial(port=None, baudrate=460800, timeout=.05, write_timeout=.2) as connection:
@@ -58,6 +59,10 @@ class SerialListener:
                             if (self.monitor.connected and self.monitor.last_seen is not None
                                     and self.monitor.clock() - self.monitor.last_seen > 1.5):
                                 self.monitor.disconnected()
+                            if deadline is not None and self.monitor.connected:
+                                deadline = now + idle_timeout
+                        if deadline is not None and now >= deadline:
+                            break
                         if now >= next_pulse:
                             payload = (json.dumps(self.router.pulse()) + "\n").encode()
                             if connection.write(payload) != len(payload):

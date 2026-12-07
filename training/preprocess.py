@@ -20,6 +20,15 @@ class Segmenter:
         self.rest = 0.
         self.window = []
 
+    def remember(self, row, t):
+        self.pre.append(row.copy())
+        while self.pre and t-float(self.pre[0][0]) > .15:
+            self.pre.popleft()
+
+    def rearm_after_key(self, window_end):
+        if self.state == "wait" and self.ended == window_end:
+            self.state, self.onset, self.quiet = "idle", None, None
+
     def push(self, row):
         if self.baseline is None:
             self.baseline = row[1:4].copy()
@@ -36,9 +45,7 @@ class Segmenter:
         settled = near_rest and rotation < 0.35
         if self.state == "idle":
             self.baseline += np.float32(.02)*(row[1:4]-self.baseline)
-            self.pre.append(row.copy())
-            while self.pre and t-float(self.pre[0][0]) > .15:
-                self.pre.popleft()
+            self.remember(row, t)
             self.onset = (t if self.onset is None else self.onset) if moving else None
             if self.onset is not None and t-self.onset >= .04:
                 self.window, self.started, self.quiet, self.state = list(self.pre), t, None, "capturing"
@@ -50,9 +57,12 @@ class Segmenter:
             if overlong or (self.quiet is not None and t-self.quiet >= .2):
                 self.state, self.ended, self.quiet = "wait", t, None
                 if not overlong:
+                    self.pre.clear()
+                    self.pre.extend(self.window[-32:])
                     return np.asarray(self.window, dtype=np.float32)
         else:
             self.baseline += np.float32(.02)*(row[1:4]-self.baseline)
+            self.remember(row, t)
             self.quiet = (t if self.quiet is None else self.quiet) if settled else None
             if self.quiet is not None and t-self.quiet >= .2 and t-self.ended >= .5:
                 self.state, self.onset, self.quiet = "idle", None, None
@@ -100,13 +110,17 @@ def load_events(paths):
     return events
 
 
+def event_window_key(event):
+    samples = event["samples"]
+    if not samples:
+        raise ValueError(f"Empty event window in recording {event['recording_id']}")
+    return event["recording_id"], samples[0][0], samples[-1][0]
+
+
 def check_unique_events(events):
     seen = set()
     for event in events:
-        samples = event["samples"]
-        if not samples:
-            raise ValueError(f"Empty event window in recording {event['recording_id']}")
-        key = (event["recording_id"], samples[0][0], samples[-1][0])
+        key = event_window_key(event)
         if key in seen:
             raise ValueError(f"Duplicate event window in recording {event['recording_id']}")
         seen.add(key)

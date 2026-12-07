@@ -60,11 +60,15 @@ def test_startup_failure_reaches_dashboard(monkeypatch):
     assert "MQTT startup failed: port unavailable" == listener.router.error
 
 
-def test_real_broker_starts_reuses_and_stops_only_with_its_owner():
+@pytest.mark.parametrize("authenticated", [False, True])
+def test_real_broker_starts_reuses_and_stops_only_with_its_owner(authenticated):
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     config = dict(broker="127.0.0.1", port=port, device_id="auto-start-test")
+    if authenticated:
+        config.update(start_local=True, username="motioncue", password="test-password",
+                      device_username="controller", device_password="controller-secret")
     owner = Listener(config, Router(config["device_id"], Keyboard()))
     other = Listener(config, Router(config["device_id"], Keyboard()))
     owner_thread = threading.Thread(target=local_broker.run_with_broker, args=(config, owner), daemon=True)
@@ -72,6 +76,29 @@ def test_real_broker_starts_reuses_and_stops_only_with_its_owner():
     owner_thread.start()
     try:
         wait_for(lambda: owner.router.broker)
+        if authenticated:
+            anonymous = Listener(dict(broker=config["broker"], port=port), Router("test", Keyboard()))
+            denied = threading.Thread(target=anonymous.run, daemon=True)
+            denied.start()
+            try:
+                wait_for(lambda: anonymous.router.error is not None)
+                assert not anonymous.router.broker
+                assert "refused" in anonymous.router.error
+            finally:
+                anonymous.stop_event.set()
+                denied.join(3)
+                anonymous.close()
+            controller = Listener({**config, "username": config["device_username"],
+                                   "password": config["device_password"]}, Router(config["device_id"], Keyboard()))
+            denied = threading.Thread(target=controller.run, daemon=True)
+            denied.start()
+            try:
+                wait_for(lambda: controller.router.error is not None)
+                assert "subscription rejected" in controller.router.error
+            finally:
+                controller.stop_event.set()
+                denied.join(3)
+                controller.close()
         other_thread.start()
         wait_for(lambda: other.router.broker)
         other.stop_event.set()

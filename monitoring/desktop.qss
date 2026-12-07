@@ -1,5 +1,5 @@
 /* Section headings carry the brand accent in every state. Readings stay gray
-   until active/live/powered; errors retain their separate red treatment. */
+   until active; errors retain their separate red treatment. */
 QWidget { background: #F1F2F4; color: #41464D; font-family: "Segoe UI"; font-size: 13px; }
 QLabel#section { color: #AE3B20; font-size: 15px; font-weight: 600; }
 QLabel#muted, QLabel#modelState { color: #676B72; font-size: 12px; background: transparent; }
@@ -9,8 +9,6 @@ QLabel#prediction[active="true"] { color: #B7472A; }
 QLabel#angles { font-size: 13px; color: #555B65; padding: 7px; }
 QLabel#metric { color: #5B616B; font-size: 14px; font-weight: 600; background: transparent; }
 QLabel#metric[accent="true"] { color: #AE3B20; }
-QLabel#pill { background: #E4E6EB; border-radius: 11px; padding: 5px 11px; color: #555B65; font-size: 11px; }
-QLabel#pill[live="true"] { color: #A4371C; background: #FBECE5; }
 QLabel#error { color: #A12F20; font-size: 12px; }
 QFrame#divider { background: #E5E7EB; border: none; }
 QScrollArea { border: none; background: #FFFFFF; }
@@ -51,26 +49,6 @@ QScrollArea#sidebar, QWidget#sidebarContent { background: #E8EAED; }
 QWidget#sidebarContent QLabel { color: #505660; }
 QWidget#sidebarContent QLabel#section { color: #AE3B20; font-size: 17px; }
 QWidget#sidebarContent QFrame#divider { background: #CDD1D7; }
-QScrollArea#sidebar[powered="true"], QWidget#sidebarContent[powered="true"] { background: #C43E1C; }
-QWidget#sidebarContent[powered="true"] QLabel { color: #FFF7F1; }
-QWidget#sidebarContent[powered="true"] QLabel#section { color: #FFFFFF; }
-QWidget#sidebarContent[powered="true"] QLabel#muted { color: #FFECE4; }
-QWidget#sidebarContent[powered="false"] QLabel#modelState[active="true"] { color: #AE3B20; }
-QWidget#sidebarContent[powered="true"] QFrame#divider { background: #DE795E; }
-QWidget#sidebarContent[powered="true"] QLineEdit, QWidget#sidebarContent[powered="true"] QComboBox, QWidget#sidebarContent[powered="true"] QDoubleSpinBox { background: #FFF8F3; color: #722A1A; border-color: transparent; selection-background-color: #F4D6C9; selection-color: #722A1A; }
-QWidget#sidebarContent[powered="true"] QLineEdit { placeholder-text-color: #805F52; }
-QWidget#sidebarContent[powered="true"] QPushButton { color: #FFF7F1; }
-QWidget#sidebarContent[powered="true"] QPushButton:hover { background: #AE351B; }
-QWidget#sidebarContent[powered="true"] QPushButton#primary { color: #A53519; background: #FFFFFF; }
-QWidget#sidebarContent[powered="true"] QPushButton#primary:hover { background: #FFECE4; }
-QWidget#sidebarContent[powered="true"] QPushButton#primary:pressed { background: #F4D6C9; }
-QWidget#sidebarContent[powered="true"] QPushButton:disabled, QWidget#sidebarContent[powered="true"] QPushButton#primary:disabled { background: #DADDE2; color: #676E78; }
-QWidget#sidebarContent[powered="true"] QLineEdit:disabled, QWidget#sidebarContent[powered="true"] QComboBox:disabled { background: #DADDE2; color: #676E78; }
-QWidget#sidebarContent[powered="true"] QPushButton:focus { border-color: #FFFFFF; }
-QWidget#sidebarContent[powered="true"] QLineEdit:focus, QWidget#sidebarContent[powered="true"] QComboBox:focus, QWidget#sidebarContent[powered="true"] QDoubleSpinBox:focus { border-color: #6E2210; }
 
-QPushButton#presentationToggle { border: none; outline: none; background: #E5E6E9; color: #252629; border-radius: 16px; padding: 12px; }
-QPushButton#presentationToggle:checked { background: #C43E1C; color: white; }
-QPushButton#presentationToggle:focus { border: none; outline: none; background: #D7D9DE; }
-QPushButton#presentationToggle:checked:focus { background: #B7472A; }
-QPushButton#presentationToggle:disabled { background: #ECEDEF; color: #676B72; }
+QLabel#presentationStatus { background: #E5E6E9; color: #252629; border-radius: 16px; padding: 12px; }
+QLabel#presentationStatus[active="true"] { background: #C43E1C; color: white; }

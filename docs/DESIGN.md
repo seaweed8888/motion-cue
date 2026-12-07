@@ -44,29 +44,26 @@ are flat and lightly tinted; numeric fields have no exposed spin buttons but
 retain keyboard stepping. Only the current recording actions are visible:
 Record when ready, Stop/Discard while recording, Save/Discard during review.
 
-The left inspector is gray while telemetry is inactive, and becomes a solid
-PowerPoint-orange control surface when fresh device telemetry is live. Its
-active treatment has white headings, peach-white fields and a white primary action.
+The left inspector uses a gray surface in every connection state. Connection,
+transport and telemetry status appear in the right-side health ledger.
 Both side panels are 292px wide so the central tilt instrument is centered on
 the window like a controller. Keep the right health ledger white and quiet.
 The motion trail is a single tapered, fading ribbon, not overlapping dots.
 
 Section headings use deep PowerPoint orange (#AE3B20) even in the default/offline
-state, giving the quiet layout color and clear wayfinding. Headings on the powered
-orange inspector remain white for contrast. This heading accent is independent
-of connection state.
+state, giving the quiet layout color and clear wayfinding. This heading accent
+is independent of connection state.
 
 State color rule for readings and controls: gray means off, idle, disconnected, unavailable or disabled;
 orange means active, connected, live, armed or recognized (apart from the
 explicit light-blue `67` effect). Apply this to the
-inspector, ball, gesture text, model readiness, status readouts and fullscreen
+ball, gesture text, model readiness, status readouts and fullscreen
 toggle. Static values remain neutral. Errors retain their separate red treatment.
 
 ## 67 feedback
 
-Use `monitoring/web/67.png`: light-blue Arial Bold “6 7” on transparency.
+The overlay uses the transparent light-blue Arial Bold graphic at `monitoring/67.png`.
 The desktop overlay stays centered on the studio’s screen, above other windows,
 and accepts neither focus nor clicks. Its two image halves move vertically in
-opposite directions by up to 36px for 800ms, then hide. The browser host renders
-the same halves inside its page. Windows animation settings and browser reduced-
-motion preferences suppress movement while preserving the brief visual feedback.
+opposite directions by up to 36px for 800ms, then hide. Windows animation
+settings can suppress movement while preserving the brief visual feedback.

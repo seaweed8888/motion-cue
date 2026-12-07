@@ -3,8 +3,6 @@ from collections import deque
 from hashlib import sha256
 import json
 import math
-import os
-from tempfile import NamedTemporaryFile
 from pathlib import Path
 import pickle
 import threading
@@ -14,7 +12,7 @@ import uuid
 import numpy as np
 from training.features import FEATURE_COUNT, FEATURE_VERSION, extract
 from training.preprocess import Segmenter
-from training.session_paths import session_name, saved_episodes as session_episodes
+from training.session_paths import save_new_json, session_name, saved_episodes as session_episodes
 from training.telemetry import count_gaps, parse_telemetry
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +52,8 @@ class LiveMonitor:
         self.last_t = None
         self.metadata = None
         self.roll = self.pitch = self.rate = 0.
+        self.delivery = deque()
+        self.delivery_count = 0
         self._motion_t = self._gravity = self._quiet_since = None
         self._velocity = np.zeros(2)
         self._position = np.zeros(2)
@@ -61,6 +61,7 @@ class LiveMonitor:
         self.gaps = self.invalid = self.total = 0
         self.error = ""
         self.prediction, self.confidence, self.predicted_at = "Idle", None, 0
+        self._predicted_window_end = None
         self.history = deque(maxlen=6)
         self.recording = None
         self._generation = 0
@@ -143,6 +144,8 @@ class LiveMonitor:
                 changed = self.metadata is not None and metadata != self.metadata
                 if changed:
                     self.disconnected()
+                    self.delivery.clear()
+                    self.delivery_count = 0
                 gap_count = count_gaps(batch[:, 0], nominal, self.last_t)
                 stale = self.last_seen is not None and self.clock() - self.last_seen > 1.5
                 if gap_count or stale:
@@ -151,7 +154,13 @@ class LiveMonitor:
                 self.metadata, self.last_t = metadata, float(batch[-1, 0])
                 self.last_seen = self.clock()
                 self.connected = True
-                self.rate = float((len(batch)-1) / (batch[-1, 0]-batch[0, 0]))
+                self.delivery.append((self.last_t, len(batch)))
+                self.delivery_count += len(batch)
+                while len(self.delivery) > 2 and self.delivery[1][0] <= self.last_t - 1:
+                    self.delivery_count -= self.delivery.popleft()[1]
+                first, first_count = self.delivery[0]
+                self.rate = ((self.delivery_count - first_count) / (self.last_t - first)
+                             if self.last_t > first else float((len(batch)-1) / (batch[-1, 0]-batch[0, 0])))
                 self.latest = batch[-1].tolist()
                 ax, ay, az = map(float, batch[-1, 1:4])
                 self.roll = math.degrees(math.atan2(ay, az))
@@ -199,6 +208,10 @@ class LiveMonitor:
             self._pending[-1]["ready"].set()
         self._pending = None
 
+    def rearm_after_key(self):
+        with self.lock:
+            self.segmenter.rearm_after_key(self._predicted_window_end)
+
     def _infer_pending(self):
         while True:
             with self.lock:
@@ -227,7 +240,8 @@ class LiveMonitor:
                     label = winner if self.confidence >= self.threshold else 0
                     self.prediction = LABELS[str(label)].replace("_", " ").capitalize()
                     self.predicted_at = received_at
-                    self.history.appendleft(dict(gesture=self.prediction, confidence=self.confidence,
+                    self._predicted_window_end = float(window[-1, 0])
+                    self.history.appendleft(dict(gesture=self.prediction, confidence=self.confidence, received_at=received_at,
                                                  time=time.strftime("%H:%M:%S")))
                     if observation is not None:
                         observation.update(prediction=label, raw_prediction=winner, confidence=self.confidence,
@@ -341,18 +355,8 @@ class LiveMonitor:
                        recording_id=identifier, saved_at_ns=time.time_ns(), synthetic=record["synthetic"], samples=samples,
                        boundaries=[])
         directory = Path(directory) if directory is not None else ROOT / "data" / record["session_id"] / "raw"
-        directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"recording-{identifier}.json"
-        temporary = NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, suffix=".partial", delete=False)
-        try:
-            with temporary as stream:
-                json.dump(doc, stream)
-            if os.name == "nt":
-                os.rename(temporary.name, path)
-            else:
-                os.link(temporary.name, path)
-        finally:
-            Path(temporary.name).unlink(missing_ok=True)
+        save_new_json(path, doc)
         with self.lock:
             if self.recording is record:
                 self.recording = None
@@ -386,15 +390,7 @@ class LiveMonitor:
                                           threshold=record["threshold"], source_model=record["source_model"]))]
         directory = Path(directory) if directory is not None else ROOT / "data" / name / "processed" / "hard_examples"
         path = directory / f"hard-example-{identifier}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".json.partial")
-        try:
-            with temporary.open("x", encoding="utf-8") as stream:
-                json.dump(doc, stream)
-            temporary.rename(path)
-        except Exception:
-            temporary.unlink(missing_ok=True)
-            raise
+        save_new_json(path, doc)
         with self.lock:
             if self.recording is record:
                 self.recording = None
@@ -413,6 +409,7 @@ class LiveMonitor:
                         inference_skips=self.inference_skips,
                         error=self.error or self._inference_error, prediction=self.prediction if online and self.clock()-self.predicted_at < 2 else "Idle",
                         confidence=self.confidence, predicted_at=self.predicted_at, history=list(self.history),
+                        inference_generation=self._generation,
                         recording_state=record["state"] if record else "idle",
                         recording_count=record["sample_count"] if record else 0,
                         recording_error=record["error"] if record else "")

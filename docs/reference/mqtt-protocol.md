@@ -2,8 +2,8 @@
 
 Training-data collection uses USB. Deployed inference runs on the ESP32 and
 delivers gestures over Wi-Fi/MQTT. Wireless telemetry is available for diagnostics;
-laptop inference is an optional development check. Switching transports requires
-changing `MOTIONCUE_WIRELESS` and rebuilding/flashing.
+laptop inference is an optional development check. Wireless builds can also
+select USB when neither wireless route works.
 
 ## Implemented USB transport
 
@@ -24,16 +24,16 @@ Both endpoints wait for successful subscription acknowledgements before becoming
 ready. Connection refusals and subscription failures are reported by the host or
 firmware log. A host MQTT disconnect invalidates recording state immediately.
 The broker must be LAN-accessible. See [setup](../../firmware/README.md#wireless-setup).
-USB control is disabled in wireless mode. Incoming control messages must be
+Only one transport owns the control session at a time. Incoming MQTT controls must be
 nonretained, complete in one MQTT callback, below 1024 bytes, and on the exact
 device control topic. Embedded NULs and fragmented messages are rejected.
 Only the latest pulse is kept; pulses older than 400 ms locally or from a
 previous connection are discarded. Network callbacks never mutate gesture state;
 the application task resets it when the connection generation changes.
-Publishes use direct QoS 0 without an offline outbox. A failed publish invalidates
-the connection state. Network operations have a 100 ms timeout; sampling runs
-separately. Broker/client reconnect timing and host freshness checks still bound
-observed recovery; test these with the actual access point before presenting.
+Publishes use QoS 0 and run on a separate task. The outgoing queue holds at most
+four frames, and frames from an earlier connection or older than 300 ms are
+dropped before publishing. A failed publish invalidates the connection state.
+The bundled LAN broker uses TLS and separate topic permissions for each endpoint.
 
 One host, one device, prefix `motioncue/<device_id>/`. MQTT 3.1.1 clean sessions.
 All control/events/status use QoS 0 and retain=false; no command replay or queues.

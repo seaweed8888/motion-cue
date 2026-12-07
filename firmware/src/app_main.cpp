@@ -33,15 +33,19 @@ char boot[33];
 uint64_t sequence = 0;
 motioncue::Session session;
 motioncue::Segmenter segmenter;
+bool usb_selected = !MOTIONCUE_WIRELESS;
+#if MOTIONCUE_WIRELESS
+bool wifi_available;
+#endif
 
 void send(cJSON* doc) {
     char* line = cJSON_PrintUnformatted(doc);
     if (line) {
 #if MOTIONCUE_WIRELESS
-        motioncue::wireless_send(cJSON_GetObjectItemCaseSensitive(doc, "kind")->valuestring, line);
-#else
-        puts(line);
+        if (!usb_selected)
+            motioncue::wireless_send(cJSON_GetObjectItemCaseSensitive(doc, "kind")->valuestring, line);
 #endif
+        if (usb_selected) puts(line);
         free(line);
     }
     cJSON_Delete(doc);
@@ -72,7 +76,7 @@ const char* token(cJSON* doc, const char* key) {
     return cJSON_IsString(item) && strlen(item->valuestring) > 0 &&
            strlen(item->valuestring) <= 128 ? item->valuestring : nullptr;
 }
-void control(char* line) {
+void control(char* line, bool from_usb) {
     cJSON* doc = cJSON_ParseWithOpts(line, nullptr, true);
     const char* device = token(doc, "device_id");
     const char* id = token(doc, "session");
@@ -85,6 +89,13 @@ void control(char* line) {
                          (cJSON_IsObject(command) && command_id && cJSON_IsBool(armed));
     if (device && strcmp(device, MOTIONCUE_DEVICE_ID) == 0 && id && lease &&
         cJSON_IsNumber(version) && version->valuedouble == 1 && valid_command) {
+        if (from_usb && !usb_selected) {
+            usb_selected = true;
+#if MOTIONCUE_WIRELESS
+            motioncue::wireless_stop();
+#endif
+            session.disconnect();
+        }
         if (!session.live || session.id != id) {
             segmenter = motioncue::Segmenter{};
             xQueueReset(batches);
@@ -96,15 +107,20 @@ void control(char* line) {
     cJSON_Delete(doc);
 }
 void poll_control() {
+    bool allow_usb = usb_selected;
 #if MOTIONCUE_WIRELESS
-    if (motioncue::wireless_reset()) {
-        session.disconnect();
-        segmenter = motioncue::Segmenter{};
-        xQueueReset(batches);
+    if (!usb_selected) {
+        allow_usb = motioncue::wireless_poll(session.live);
+        if (motioncue::wireless_reset()) {
+            session.disconnect();
+            segmenter = motioncue::Segmenter{};
+            xQueueReset(batches);
+        }
+        char line[1024];
+        if (motioncue::wireless_control(line)) control(line, false);
+        allow_usb &= !session.live;
     }
-    char line[1024];
-    if (motioncue::wireless_control(line)) control(line);
-#else
+#endif
     static char line[1024];
     static size_t used = 0;
     static bool overflow = false;
@@ -112,14 +128,13 @@ void poll_control() {
     for (int n = 0; n < 1024 && read(STDIN_FILENO, &ch, 1) == 1; ++n) {
         if (ch == '\n') {
             line[used] = 0;
-            if (!overflow && used) control(line);
+            if (allow_usb && !overflow && used) control(line, true);
             used = 0; overflow = false;
         } else if (ch != '\r') {
             if (used < sizeof(line) - 1) line[used++] = ch;
             else overflow = true;
         }
     }
-#endif
 }
 void acquire(void*) {
     Batch batch;
@@ -166,12 +181,24 @@ extern "C" void app_main() {
         return;
     }
 #if MOTIONCUE_WIRELESS
-    motioncue::wireless_start(MOTIONCUE_DEVICE_ID);
+    wifi_available = motioncue::wireless_start(MOTIONCUE_DEVICE_ID);
+    if (!wifi_available) {
+        puts("Wireless initialization failed; waiting for USB.");
+        usb_selected = true;
+    }
 #endif
     while (true) {
         bool was_live = session.live;
         session.tick(uint32_t(esp_timer_get_time() / 1000));
-        if (was_live && !session.live) xQueueReset(batches);
+        if (was_live && !session.live) {
+            xQueueReset(batches);
+#if MOTIONCUE_WIRELESS
+            if (usb_selected && wifi_available) {
+                usb_selected = false;
+                motioncue::wireless_resume();
+            }
+#endif
+        }
         if (!session.live) segmenter = motioncue::Segmenter{};
         poll_control();
         Batch batch;

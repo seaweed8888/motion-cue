@@ -211,7 +211,7 @@ def test_failed_write_keeps_capture_and_allows_retry(capture, monkeypatch, capsy
     client, output = capture
     dump = json.dump
 
-    def failed_dump(doc, stream):
+    def failed_dump(doc, stream, **kwargs):
         assert not output.exists()
         stream.write('{"partial":')
         raise OSError("disk full")

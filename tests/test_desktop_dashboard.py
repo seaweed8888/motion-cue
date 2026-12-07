@@ -57,7 +57,7 @@ def test_offline_and_error_states(app, settings):
         assert "data collection" in copy
         for filler in ("ready when you are", "ready to record", "movement stays local", "no presentation keys are sent"):
             assert filler not in copy
-        assert window.metrics["MQTT Broker"].text() == "Offline"
+        assert window.metrics["Connection"].text() == "Offline"
         assert not window.record.isEnabled() and not window.save.isEnabled()
         assert window.stop.isHidden() and window.save.isHidden() and window.discard.isHidden()
         router.connection(False, error="MQTT worker stopped: startup failed")
@@ -214,23 +214,15 @@ def test_dashboard_reviews_and_saves_only_hard_example_mismatches(app, settings,
         window.close()
 
 
-def test_presentation_toggle_starts_off_and_resets_session(app, settings):
+def test_presentation_status_starts_off_and_does_not_toggle_on_click(app, settings):
     router = Router("test", Keyboard())
     window = dashboard.Dashboard(router, settings=settings)
     try:
         assert not router.keyboard.enabled
-        router.connection(True)
-        old_session = router.session
-        window.refresh()
-        window.presentation.setChecked(True)
-        assert router.keyboard.enabled and router.session != old_session
-        assert not router.armed
-        window.presentation.setChecked(False)
+        assert window.presentation.text() == "Presentation mode · Off"
+        QTest.mouseClick(window.presentation, Qt.MouseButton.LeftButton)
         assert not router.keyboard.enabled
-        window.presentation.setChecked(True)
-        router.connection(False)
-        window.refresh()
-        assert not router.keyboard.enabled and not window.presentation.isChecked()
+        assert window.presentation.text() == "Presentation mode · Off"
     finally:
         window.close()
 
@@ -261,7 +253,7 @@ def test_tilt_trail_fades_and_clears_on_disconnect(app):
         view.close()
 
 
-def test_gray_off_orange_on_resets_after_timeout(app, settings):
+def test_health_updates_without_recoloring_sidebar_or_showing_connection_badge(app, settings):
     now = [100.]
     router = Router("test", Keyboard())
     live = LiveMonitor("test", clock=lambda: now[0])
@@ -270,36 +262,56 @@ def test_gray_off_orange_on_resets_after_timeout(app, settings):
     app.processEvents()
     try:
         idle_color = window.prediction.palette().color(QPalette.ColorRole.WindowText)
-        off_surface = window.sidebar.widget().palette().color(QPalette.ColorRole.Window)
-        assert window.sidebar.property("powered") is False
+        surface = window.sidebar.widget().palette().color(QPalette.ColorRole.Window)
+        assert window.findChild(QLabel, "pill") is None
         assert not window.tilt.online
+        window.transport_changed.emit("University-Gateway-Resident")
         router.connection(True)
         live.receive(telemetry())
         live.prediction, live.confidence, live.predicted_at = "Swipe right", .9, now[0]
-        live.history.appendleft(dict(gesture="Swipe right", confidence=.9, time="12:00:00"))
+        live.history.appendleft(dict(gesture="Swipe right", confidence=.9, time="12:00:00", received_at=now[0]))
+        now[0] += .4
         window.refresh()
-        assert window.sidebar.property("powered") is True and window.tilt.online
-        assert window.signal.property("live") is True
+        assert window.tilt.online
+        assert window.metrics["Telemetry"].text() == "Streaming"
         assert window.prediction.palette().color(QPalette.ColorRole.WindowText) != idle_color
-        assert window.sidebar.widget().palette().color(QPalette.ColorRole.Window) != off_surface
+        assert window.sidebar.widget().palette().color(QPalette.ColorRole.Window) == surface
         assert window.metrics["Sample rate"].property("accent") is True
+        assert window.metrics["Last sample"].text() == "0.4s ago"
         now[0] += 2
         window.refresh()
-        assert window.sidebar.property("powered") is False and not window.tilt.online
-        assert window.signal.property("live") is False
+        assert not window.tilt.online
+        assert window.metrics["Telemetry"].text() == "No signal"
         assert window.prediction.palette().color(QPalette.ColorRole.WindowText) == idle_color
-        assert window.sidebar.widget().palette().color(QPalette.ColorRole.Window) == off_surface
+        assert window.sidebar.widget().palette().color(QPalette.ColorRole.Window) == surface
         assert window.metrics["Sample rate"].property("accent") is False
+        assert window.metrics["Transport"].text() == "University-Gateway-Resident · Disconnected"
+        window.transport_changed.emit("USB")
+        now[0] += 30
+        window.refresh()
+        assert window.metrics["Transport"].text() == "University-Gateway-Resident · Disconnected"
+        assert window.metrics["Last sample"].text() == "0.4s ago"
+        assert window.metrics["Samples received"].text() == "3"
+        live.receive(telemetry())
+        window.refresh()
+        assert window.metrics["Transport"].text() == "USB"
+        assert window.metrics["Last sample"].text() == "0.0s ago"
+        assert window.metrics["Samples received"].text() == "6"
     finally:
         window.close()
 
 
-def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tmp_path):
+@pytest.mark.parametrize("transport", ["auto", "COM5", "mqtt", "wifi-loss", "hotspot", "all-lost"])
+def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tmp_path, transport):
+    monkeypatch.setattr(dashboard, "gettempdir", lambda: str(tmp_path))
+
     class Listener:
         def __init__(self, config, router, telemetry=None, disconnected=None):
             self.stop_event = threading.Event()
             self.closed = False
             self.router = router
+            self.telemetry = telemetry
+            self.disconnected = disconnected
             assert callable(telemetry) and callable(disconnected)
             listeners.append(self)
 
@@ -311,31 +323,171 @@ def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tm
             self.stop_event.set()
 
     listeners = []
+    serial_ports = []
     broker_starts = []
+    usb_starts = []
+    wifi_requests = []
+
+    class SerialListener(Listener):
+        def __init__(self, port, router, monitor):
+            serial_ports.append(port)
+            super().__init__(None, router, monitor.receive, monitor.disconnected)
+
+        def run(self, idle_timeout=None):
+            usb_starts.append(all(listener.closed for listener in listeners[1:]))
+            super().run()
 
     def run_with_broker(config, listener):
         broker_starts.append(config["broker"])
+        listener.router.connection(True)
+        if transport in ("mqtt", "wifi-loss") or (transport == "hotspot" and config.get("wifi_profile")):
+            listener.telemetry(telemetry(device_id=listener.router.device_id))
         listener.run()
 
     monkeypatch.setattr(dashboard, "run_with_broker", run_with_broker)
     monkeypatch.setattr(dashboard, "Listener", Listener)
+    monkeypatch.setattr(dashboard, "SerialListener", SerialListener)
     monkeypatch.setattr(dashboard, "QApplication", lambda args: app)
     monkeypatch.setattr(dashboard, "QSettings", lambda *args: settings)
+    monkeypatch.setattr(dashboard, "WIFI_TIMEOUT", .15)
+    monkeypatch.setattr(dashboard, "ALTERNATE_WIFI_TIMEOUT", .35)
+    monkeypatch.setattr(dashboard, "WIFI_PROFILE_RETRY", .1)
+
+    def request_wifi(command, **kwargs):
+        wifi_requests.append(command[-1])
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(dashboard.subprocess, "run", request_wifi)
+    path_exists = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda path: path.name != "config.json" and path_exists(path))
     monkeypatch.chdir(tmp_path)
     maximized = []
+    wifi_ready_at = None
+    expected = {"mqtt": "Wi-Fi / MQTT", "hotspot": "Test hotspot"}.get(transport, "USB")
+    expects_wifi = transport in ("mqtt", "hotspot")
 
-    def exit_app():
-        maximized.append(any(widget.isMaximized() and not widget.isFullScreen()
-                             for widget in app.topLevelWidgets()))
-        app.quit()
+    def observe():
+        nonlocal wifi_ready_at
+        window = next(widget for widget in app.topLevelWidgets() if widget.isVisible())
+        if window.metrics["Telemetry"].text() == "Streaming" and wifi_ready_at is None:
+            wifi_ready_at = time.monotonic()
+        wifi_ready = wifi_ready_at is not None and time.monotonic() - wifi_ready_at > .25
+        if transport == "wifi-loss" and wifi_ready:
+            listeners[1].disconnected()
+        selected = window.metrics["Transport"].text() == expected
+        if transport == "wifi-loss":
+            selected = bool(usb_starts) and window.metrics["Transport"].text() == "Wi-Fi / MQTT · Disconnected"
+        if selected and (not expects_wifi or wifi_ready):
+            maximized.append(window.isMaximized() and not window.isFullScreen())
+            app.quit()
 
-    QTimer.singleShot(50, exit_app)
-    assert dashboard.main([]) == 0
-    assert maximized == [True] and listeners[0].closed
-    assert broker_starts == ["127.0.0.1"]
+    example = Path(dashboard.__file__).with_name("config.example.json")
+    config = json.loads(example.read_text(encoding="utf-8"))
+    config["fallback"] = {"broker": "192.0.2.2", "wifi_profile": "Test hotspot"}
+    dual = tmp_path / "dual.json"
+    dual.write_text(json.dumps(config), encoding="utf-8")
+    args = {
+        "auto": [],
+        "COM5": ["--serial", "COM5"],
+        "mqtt": ["--config", str(example)],
+        "wifi-loss": [],
+        "hotspot": ["--config", str(dual)],
+        "all-lost": ["--config", str(dual)],
+    }
+    poll, watchdog = QTimer(), QTimer()
+    poll.timeout.connect(observe)
+    watchdog.timeout.connect(app.quit)
+    poll.start(20)
+    watchdog.start(4000)
+    try:
+        assert dashboard.main(args[transport]) == 0
+    finally:
+        poll.stop()
+        watchdog.stop()
+    assert maximized == [True]
+    assert all(listener.closed for listener in listeners)
+    assert broker_starts == (["127.0.0.1", "192.0.2.2"] if transport in ("hotspot", "all-lost")
+                             else [] if transport == "COM5" else ["127.0.0.1"])
+    assert serial_ports == ["COM5" if transport == "COM5" else "auto"]
+    assert usb_starts == ([] if expects_wifi else [True])
+    if sys.platform == "win32" and transport in ("hotspot", "all-lost"):
+        assert wifi_requests.count("name=Test hotspot") >= 2
     assert not listeners[0].router.keyboard.enabled
     for widget in app.topLevelWidgets():
         widget.close()
+
+
+def test_repeated_wifi_outages_trigger_usb_fallback(monkeypatch):
+    router = Router("test", Keyboard())
+    mqtt_stop = threading.Event()
+    transports = []
+    samples = iter((True, False, True, False))
+    mqtt = SimpleNamespace(router=router, stop_event=mqtt_stop, close=lambda: None)
+    usb = SimpleNamespace(stop_event=threading.Event())
+    def stream(idle_timeout):
+        transports.append("streaming")
+        usb.stop_event.set()
+    usb.run = stream
+    monitor = SimpleNamespace(snapshot=lambda: {"online": next(samples), "rate": 100, "nominal": 100},
+                              disconnected=lambda: None)
+    monkeypatch.setattr(dashboard, "run_with_broker", lambda config, listener: listener.stop_event.wait())
+
+    dashboard.run_with_usb_fallback([({}, mqtt)], usb, monitor, transports.append)
+
+    assert transports == ["Wi-Fi / MQTT", "USB", "streaming"]
+
+
+def test_wireless_prefers_the_already_connected_network(monkeypatch):
+    router = Router("test", Keyboard())
+    usb = SimpleNamespace(stop_event=threading.Event())
+    routes = []
+    networks = []
+    for name in ("Hotspot", "University Gateway"):
+        config = dict(network_name=name, wifi_interface="Wi-Fi")
+        listener = SimpleNamespace(router=router, stop_event=threading.Event(), close=lambda: None)
+        networks.append((config, listener))
+    monkeypatch.setattr(dashboard, "wifi_endpoint", lambda cfg: (
+        ("192.0.2.2", "192.0.2.255") if cfg["network_name"] == "University Gateway" else None))
+    monkeypatch.setattr(dashboard, "run_with_broker", lambda *_: usb.stop_event.set())
+    monitor = SimpleNamespace(disconnected=lambda: None)
+
+    dashboard.try_wireless(networks, usb, monitor, routes.append)
+
+    assert routes == ["University Gateway"]
+
+
+def test_controller_lock_is_exclusive_and_reusable(monkeypatch, tmp_path):
+    monkeypatch.setattr(dashboard, "gettempdir", lambda: str(tmp_path))
+    lock = dashboard.lock_controller("controller")
+    try:
+        with pytest.raises(RuntimeError, match="already running for controller"):
+            dashboard.lock_controller("controller")
+        another = dashboard.lock_controller("another-controller")
+        another.unlock()
+    finally:
+        lock.unlock()
+    reopened = dashboard.lock_controller("controller")
+    reopened.unlock()
+
+
+def test_unavailable_usb_returns_to_wireless(monkeypatch):
+    router = Router("test", Keyboard())
+    monitor = LiveMonitor("test")
+    usb = SimpleNamespace(stop_event=threading.Event())
+    routes = []
+    listener = SimpleNamespace(router=router)
+    replacement = SimpleNamespace(router=router)
+    monkeypatch.setattr(dashboard, "Listener", lambda *args, **kwargs: replacement)
+    monkeypatch.setattr(dashboard, "try_wireless", lambda networks, *_: routes.append(networks[0][1]))
+
+    def serial_attempt(idle_timeout):
+        assert idle_timeout == dashboard.USB_RETRY_TIMEOUT
+        if len(routes) == 2:
+            usb.stop_event.set()
+
+    usb.run = serial_attempt
+    dashboard.run_with_usb_fallback([({}, listener)], usb, monitor, lambda label: None)
+    assert routes == [listener, replacement]
 
 
 @pytest.mark.parametrize("module", [False, True])
@@ -403,6 +555,8 @@ def test_model_loading_leaves_ui_responsive(app, settings, monkeypatch, tmp_path
         settings.setValue("model_sha256", "approved")
         window.models.addItem("Fixture", str(path))
         window.models.setCurrentIndex(window.models.findData(str(path)))
+        assert not started.is_set()
+        window.load_model.click()
         assert started.wait(2)
         assert window.model_info.text() == "Loading model…"
         assert not window.models.isEnabled() and not window.threshold.isEnabled()
@@ -419,6 +573,125 @@ def test_model_loading_leaves_ui_responsive(app, settings, monkeypatch, tmp_path
     assert live.model is None  # Closing invalidates in-flight inference.
     assert window.threshold.value() == .75 and live.default_threshold == .85
     assert window.models.isEnabled()
+
+
+def test_load_model_and_present_without_recording_session(app, settings, monkeypatch, tmp_path):
+    now = [100.]
+    live = LiveMonitor("test", clock=lambda: now[0])
+    router = Router("test", Keyboard(), clock=lambda: now[0])
+    router.connection(True)
+    keys = []
+    monkeypatch.setattr(router.keyboard, "press", lambda key: keys.append(key) or "executed")
+    swipe, twist = [.01, .01, .97, .01], [.01, .01, .01, .97]
+    predictions = iter([swipe, twist, swipe, swipe, twist, swipe, twist])
+    model = SimpleNamespace(classes_=[0, 1, 2, 3], predict_proba=lambda _: [next(predictions)])
+    path = tmp_path / "deployment.pkl"
+    monkeypatch.setattr(live, "read_model", lambda *args, **kwargs: (path, {"model": model}, .75))
+    window = dashboard.Dashboard(router, live, settings)
+
+    def gesture(start, count=160, onset=50):
+        now[0] += .25
+        rows = [[(start+i)/100, 0., 0., 9.81, 2. if onset <= i < onset+15 else 0., 0., 0.]
+                for i in range(count)]
+        live.receive(telemetry(rows))
+        wait_until(app, lambda: live.snapshot()["predicted_at"] == now[0])
+        window.refresh()
+
+    try:
+        wait_until(app, lambda: not window._jobs)
+        window.models.addItem("Deployment model", str(path))
+        window.models.setCurrentIndex(window.models.findData(str(path)))
+        assert live.model is None
+        window.load_model.click()
+        wait_until(app, lambda: live.model is model)
+        gesture(0)
+        assert window.prediction.text() == "Swipe right" and not keys and not window.presentation_mode.enabled
+        assert "Swipe right" in window.history.text()
+        assert window.active_session is None and live.recording is None
+        now[0] += 1.1
+        live.receive(telemetry([[(160+i)/100, 0., 0., 9.81, 0., 0., 0.] for i in range(3)]))
+        now[0] += 1.1
+        live.receive(telemetry([[(163+i)/100, 0., 0., 9.81, 0., 0., 0.] for i in range(3)]))
+        window.refresh()
+        assert live.snapshot()["prediction"] == "Idle"
+        assert window.prediction.text() == "Idle"
+        assert "Swipe right" in window.history.text()
+
+        gesture(166)
+        assert window.presentation_mode.enabled and router.local_armed and not keys
+        gesture(326, count=95)
+        assert keys == ["Right"]
+        assert live.segmenter.state == "idle"
+        window.refresh()
+        assert keys == ["Right"]
+        gesture(421, onset=6)
+        assert keys == ["Right", "Right"]
+
+        gesture(581)
+        assert not window.presentation_mode.enabled and not router.local_armed
+        gesture(741)
+        assert window.prediction.text() == "Swipe right" and keys == ["Right", "Right"]
+        gesture(901)
+        assert window.presentation_mode.enabled
+
+        live.disconnected()
+        window.refresh()
+        assert window.presentation_mode.enabled and not router.keyboard.enabled
+        live.receive(telemetry([[i/100, 0., 0., 9.81, 0., 0., 0.] for i in range(1061, 1064)]))
+        window.refresh()
+        assert window.presentation_mode.enabled and router.keyboard.enabled
+        live.disconnected()
+        window.refresh()
+        now[0] += 60.
+        window.refresh()
+        assert not window.presentation_mode.enabled
+        assert not router.keyboard.enabled and not router.local_armed
+    finally:
+        window.close()
+
+
+def test_firmware_gestures_preview_and_toggle_presentation(app, settings, monkeypatch):
+    clock = [100.]
+    live = LiveMonitor("test", clock=lambda: clock[0])
+    router = Router("test", Keyboard(), clock=lambda: clock[0])
+    router.connection(True)
+    keys = []
+    monkeypatch.setattr(router.keyboard, "press", lambda key: (
+        keys.append(key) or "executed" if router.keyboard.enabled else "dry-run"))
+    window = dashboard.Dashboard(router, live, settings)
+    identity = dict(v=1, device_id="test", boot_id="boot")
+    assert router.receive("status", identity) == "handshake"
+    pulse = router.pulse()
+    identity.update(session=pulse["session"], lease=pulse["lease"])
+    assert router.receive("status", dict(identity, seq=0, armed=False, online=True)) == "status"
+
+    def gesture(seq, label, armed):
+        clock[0] += .1
+        router.receive("events", dict(identity, seq=seq, gesture=label, armed=armed))
+        window.refresh()
+
+    try:
+        gesture(1, "other", False)
+        assert window.prediction.text() == "Unrecognized" and not keys
+        gesture(2, "swipe_left", False)
+        assert window.prediction.text() == "Swipe left" and not keys
+        assert not window.presentation_mode.enabled
+        gesture(3, "twist", True)
+        assert window.presentation_mode.enabled and router.session == pulse["session"]
+        gesture(4, "swipe_right", True)
+        assert window.prediction.text() == "Swipe right" and keys == ["Right"]
+        gesture(5, "twist", False)
+        assert not window.presentation_mode.enabled and not router.keyboard.enabled
+        gesture(6, "swipe_left", False)
+        assert window.prediction.text() == "Swipe left" and keys == ["Right"]
+        live.model = SimpleNamespace()
+        gesture(7, "swipe_right", False)
+        gesture(8, "other", False)
+        assert window.prediction.text() == "Swipe right" and keys == ["Right"]
+        assert window.metrics["Confidence"].text() == "—"
+        assert "Swipe right     Controller" in window.history.text()
+    finally:
+        window.close()
 
 
 def test_changed_model_requires_approval_before_deserialization(app, settings, monkeypatch, tmp_path):
@@ -452,10 +725,12 @@ def test_changed_model_requires_approval_before_deserialization(app, settings, m
 
         monkeypatch.setattr(QMessageBox, "question", ask)
         window.models.setCurrentIndex(1)
+        window.load_model.click()
         wait_until(app, lambda: not window._jobs)
         assert not decoded
         monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
         window.models.setCurrentIndex(1)
+        window.load_model.click()
         wait_until(app, lambda: not window._jobs)
         assert decoded == [b"changed during approval"]
         assert settings.value("model_sha256") == sha256(decoded[0]).hexdigest()
@@ -505,22 +780,24 @@ def test_failed_async_save_keeps_take_and_cancels_deferred_close(app, settings, 
 
 
 @pytest.mark.parametrize("loss", ["timeout", "restart", "broker"])
-def test_presentation_stays_off_after_device_loss_and_fast_reconnect(app, settings, loss):
+def test_firmware_presentation_mode_survives_device_loss_and_fast_reconnect(app, settings, loss):
     now = [100.]
     router = Router("test", Keyboard(), clock=lambda: now[0])
     window = dashboard.Dashboard(router, settings=settings)
     try:
         router.connection(True)
-        window.presentation.setChecked(True)
         base = dict(v=1, device_id="test", boot_id="boot", armed=False, seq=0, online=True)
         assert router.receive("status", base) == "handshake"
-        window.refresh()
-        assert window.presentation.isChecked() and router.keyboard.enabled
         def handshake():
             pulse = router.pulse()
             message = dict(base, session=pulse["session"], lease=pulse["lease"])
             assert router.receive("status", message) == "status"
         handshake()
+        pulse = router.pulse()
+        assert router.receive("events", dict(base, session=pulse["session"], lease=pulse["lease"],
+                                             seq=1, armed=True, gesture="twist")) == "mode-change"
+        window.refresh()
+        assert window.presentation_mode.enabled and router.keyboard.enabled
         if loss == "timeout":
             now[0] += 2
             router.pulse()
@@ -530,12 +807,17 @@ def test_presentation_stays_off_after_device_loss_and_fast_reconnect(app, settin
         else:
             router.connection(False)
             router.connection(True)
+        window.refresh()
+        assert window.presentation_mode.enabled
         assert not router.keyboard.enabled
         handshake()
         window.refresh()
-        assert not window.presentation.isChecked() and not router.keyboard.enabled
-        window.presentation.setChecked(True)
+        assert window.presentation_mode.enabled and router.keyboard.enabled
+        pulse = router.pulse()
+        assert pulse["command"]["armed"]
+        assert router.receive("status", dict(base, session=pulse["session"], lease=pulse["lease"], seq=1,
+                                             armed=True, command_id=pulse["command"]["id"])) == "status"
         window.refresh()
-        assert window.presentation.isChecked() and router.keyboard.enabled
+        assert router.armed and router.pending is None
     finally:
         window.close()

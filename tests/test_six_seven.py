@@ -48,16 +48,18 @@ def test_detection_flashes_once_shakes_and_cleans_up(tmp_path, monkeypatch):
         window.refresh()
         overlay = window.six_seven
         assert overlay.isVisible() and not overlay.pixmap().isNull()
+        assert overlay.pixmap().width() > overlay.source.width()
+        assert window.screen().availableGeometry().contains(overlay.geometry())
         frames = []
-        for time_ms, displacement in ((50, 36), (150, -36)):
+        for time_ms, displacement in ((50, 43.2), (150, -43.2)):
             overlay.animation.setCurrentTime(time_ms)
-            assert round(overlay.animation.currentValue()) == displacement
+            assert np.isclose(overlay.animation.currentValue(), displacement)
             image = overlay.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
             pixels = np.frombuffer(image.bits(), dtype=np.uint8).reshape(image.height(), image.width(), 4)
-            halves = np.split(pixels, 2, axis=1)
+            halves = np.split(pixels, [image.width() // 2], axis=1)
             frames.append([np.where(half[:, :, 3] > 0)[0].min() for half in halves])
-        assert frames[0][0] - frames[1][0] == 72
-        assert frames[0][1] - frames[1][1] == -72
+        assert frames[0][0] - frames[1][0] == 86
+        assert frames[0][1] - frames[1][1] == -86
         overlay.animation.setCurrentTime(200)
         window.refresh()
         assert overlay.animation.currentTime() == 200
