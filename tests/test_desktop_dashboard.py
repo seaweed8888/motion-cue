@@ -456,6 +456,30 @@ def test_wireless_prefers_the_already_connected_network(monkeypatch):
     assert routes == ["University Gateway"]
 
 
+@pytest.mark.parametrize("local_inference", [False, True])
+def test_status_only_keeps_wifi_for_firmware_inference(monkeypatch, local_inference):
+    router = Router("test", Keyboard())
+    router.local_inference = local_inference
+    router.connection(True)
+    base = dict(v=1, device_id="test", boot_id="boot", online=True, armed=False, seq=0)
+    router.receive("status", base)
+    pulse = router.pulse()
+    router.receive("status", dict(base, session=pulse["session"], lease=pulse["lease"]))
+    monitor = LiveMonitor("test")
+    mqtt = SimpleNamespace(router=router, stop_event=threading.Event(), close=lambda: None)
+    usb = SimpleNamespace(stop_event=threading.Event())
+    monkeypatch.setattr(dashboard, "WIFI_TIMEOUT", .05)
+    monkeypatch.setattr(dashboard, "run_with_broker", lambda _, listener: listener.stop_event.wait())
+    worker = threading.Thread(target=dashboard.try_wireless, args=([({}, mqtt)], usb, monitor, lambda _: None))
+    worker.start()
+    try:
+        worker.join(.35)
+        assert worker.is_alive() is not local_inference
+    finally:
+        usb.stop_event.set()
+        worker.join()
+
+
 def test_controller_lock_is_exclusive_and_reusable(monkeypatch, tmp_path):
     monkeypatch.setattr(dashboard, "gettempdir", lambda: str(tmp_path))
     lock = dashboard.lock_controller("controller")
@@ -819,5 +843,47 @@ def test_firmware_presentation_mode_survives_device_loss_and_fast_reconnect(app,
                                              armed=True, command_id=pulse["command"]["id"])) == "status"
         window.refresh()
         assert router.armed and router.pending is None
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize("disarm", ["overwritten-twist", "lost-twist", "fast-reconnect", "key-error"])
+def test_firmware_presentation_stays_disarmed(app, settings, monkeypatch, disarm):
+    router = Router("test", Keyboard(), clock=lambda: 100.)
+    window = dashboard.Dashboard(router, settings=settings)
+    try:
+        router.connection(True)
+        base = dict(v=1, device_id="test", boot_id="boot", online=True, armed=False)
+        assert router.receive("status", base) == "handshake"
+
+        def send(kind, seq, **fields):
+            pulse = router.pulse()
+            return router.receive(kind, {**base, "session": pulse["session"], "lease": pulse["lease"],
+                                         "seq": seq, **fields})
+
+        assert send("status", 0) == "status"
+        send("events", 1, gesture="twist", armed=True)
+        window.refresh()
+        assert window.presentation_mode.enabled
+        if disarm == "overwritten-twist":
+            send("events", 2, gesture="twist")
+            send("events", 3, gesture="other")
+        elif disarm in ("lost-twist", "fast-reconnect"):
+            send("status", 3)
+            if disarm == "fast-reconnect":
+                router.connection(False)
+                router.connection(True)
+                assert send("status", 4) == "status"
+        else:
+            def fail(key):
+                raise OSError("test input failure")
+            monkeypatch.setattr(router.keyboard, "press", fail)
+            assert send("events", 2, gesture="swipe_right", armed=True) == "input-error"
+            assert send("status", 3) == "status"
+        window.refresh()
+        assert not window.presentation_mode.enabled and not router.keyboard.enabled
+        assert router.pulse()["command"] is None
+        if disarm == "key-error":
+            assert "Could not send a presentation key" in window.error.text()
     finally:
         window.close()

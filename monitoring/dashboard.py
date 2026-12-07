@@ -175,6 +175,7 @@ class Dashboard(QWidget):
         self.six_seven = SixSevenOverlay(self)
         self._last_effect_prediction = None
         self._last_effect_event = None
+        self._firmware_session = None
         self.presentation_mode = PresentationMode()
         self._transport_name = "—"
         self._live_transport = None
@@ -661,6 +662,7 @@ class Dashboard(QWidget):
     def refresh(self):
         with self.monitor.lock, self.router.lock:
             uses_local_model = self.monitor.model is not None and not self.monitor.synthetic_model
+            switching_to_device = self.router.local_inference and not uses_local_model
             self.router.local_inference = uses_local_model
             host, live = self.router.snapshot(), self.monitor.snapshot()
             if not host["broker"] and live["online"]:
@@ -670,6 +672,26 @@ class Dashboard(QWidget):
             now = self.router.clock()
             mode = self.presentation_mode
             mode.observe_connection(ready, now)
+            input_failed = self.router.input_failed
+            if input_failed:
+                mode.enabled = False
+            if uses_local_model:
+                self._firmware_session = None
+            else:
+                session, device_mode = host["session"], host["device_mode"]
+                new_session = session != self._firmware_session
+                if new_session and device_mode == (self._firmware_session, False):
+                    mode.enabled = False
+                if ready:
+                    self._firmware_session = session
+                    pending = host["pending"]
+                    reported = pending["armed"] if pending else host["armed"]
+                    if switching_to_device and mode.enabled != reported:
+                        self.router.command(mode.enabled)
+                    elif new_session and mode.enabled and not pending and (not device_mode or device_mode[0] != session):
+                        self.router.command(True)
+                    else:
+                        mode.enabled = reported
             can_send = ready and live["recording_state"] == "idle" and "model" not in self._jobs
             self.router.local_armed = ready and uses_local_model and mode.enabled
             self.router.keyboard.enabled = can_send and mode.enabled and sys.platform == "win32"
@@ -685,25 +707,22 @@ class Dashboard(QWidget):
                     elif outcome == "mode-change":
                         mode.enabled = self.router.local_armed
                         self.router.keyboard.enabled = can_send and mode.enabled and sys.platform == "win32"
+                    elif outcome == "input-error":
+                        mode.enabled = False
+                        input_failed = True
                     local_effect = outcome == "effect"
             event = host["history"][0] if host["history"] else None
             new_event = (host["online"] and event and event is not self._last_effect_event
                          and event["session"] == host["session"] and now - event["received_at"] < 1.5)
-            if ready and not uses_local_model:
-                if new_event and event["gesture"] == "twist":
-                    mode.enabled = not mode.enabled
-                    self.router.keyboard.enabled = can_send and mode.enabled and sys.platform == "win32"
-                pending = self.router.pending
-                if mode.enabled != (pending["armed"] if pending else self.router.armed):
-                    self.router.command(mode.enabled)
             device_effect = new_event and event["gesture"] == "67" and event["outcome"] == "effect"
             self._last_effect_prediction = live["predicted_at"]
             self._last_effect_event = event
+            self.router.input_failed = False
             host = self.router.snapshot()
         self.presentation.setText(f"Presentation mode · {'On' if mode.enabled else 'Off'}")
         style_state(self.presentation, "active", mode.enabled)
         style_state(self.model_info, "active", self.monitor.model is not None)
-        if outcome == "input-error":
+        if input_failed:
             self.error.setText("Could not send a presentation key. Check the foreground app permissions.")
         if local_effect or device_effect:
             self.six_seven.flash()
@@ -925,7 +944,10 @@ def try_wireless(networks, usb, monitor, transport_changed):
                             pass
                     next_profile_attempt = now + WIFI_PROFILE_RETRY
                 live = monitor.snapshot()
-                if live["online"] and live["rate"] >= .8 * live["nominal"]:
+                with mqtt.router.lock:
+                    mqtt.router.expire(mqtt.router.clock())
+                    device_ready = mqtt.router.online and not mqtt.router.local_inference
+                if device_ready or (live["online"] and live["rate"] >= .8 * live["nominal"]):
                     was_online = True
                     deadline = time.monotonic() + WIFI_TIMEOUT
                 elif time.monotonic() >= deadline:

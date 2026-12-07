@@ -103,6 +103,27 @@ def test_deployment_reports_gestures_and_arms_keys(monkeypatch):
         "Controller offline for 60 seconds | Presentation mode off | USB",
     ]
 
+    connect()
+    resume_telemetry()
+    detect("Twist")
+    assert deployment.presentation_mode.enabled
+
+    def fail(key):
+        raise OSError("test input failure")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(keyboard, "press", fail)
+        detect("Swipe right")
+    assert reports[-2:] == [
+        "Swipe right | Presentation mode off | Could not send a key | USB",
+        "2026-12-06 22:15:00 | Disconnected | Waiting for connection | Presentation mode off | USB",
+    ]
+    connect()
+    resume_telemetry()
+    detect("Swipe right")
+    assert not deployment.presentation_mode.enabled and not keyboard.enabled
+    assert keys == ["Left", "Left"]
+
 
 def test_overlay_flashes_without_a_dashboard(monkeypatch):
     from types import SimpleNamespace

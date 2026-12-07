@@ -47,20 +47,21 @@ def main():
     prediction = (predict_labels(artifact["model"], [extract(e["samples"]) for e in rows], artifact["threshold"])
                   if rows else [])
     truth = [e["label"] for e in rows]
+    labels = sorted(set(map(int, artifact["model"].classes_)) | set(truth) | {e["label"] for e in misses})
     metrics = dict(split=args.split, synthetic=synthetic,
                    model_sha256=sha256(model_bytes).hexdigest(), event_sources=sources,
-                   holdout_verified=expected is not None, missing_detected_labels=sorted(set(map(int, artifact["model"].classes_)) - set(truth)),
+                   holdout_verified=expected is not None, missing_detected_labels=[label for label in labels if label not in truth],
                    segmentation=dict(complete=all(source["has_missed_annotations"] for source in sources),
                                      missed_annotation_count=len(misses), missed_annotations=misses),
-                   report=classification_report(truth, prediction, labels=list(artifact["model"].classes_), output_dict=True, zero_division=0),
-                   confusion_matrix=confusion_matrix(truth, prediction, labels=list(artifact["model"].classes_)).tolist(),
+                   report=classification_report(truth, prediction, labels=labels, output_dict=True, zero_division=0),
+                   confusion_matrix=confusion_matrix(truth, prediction, labels=labels).tolist(),
                    full_pipeline_metrics="Not measured: requires continuous real handling trials")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as temporary:
         staging = Path(temporary)
         save_confusion_matrix(truth, prediction, staging / "confusion_matrix.png",
                               f"{'SYNTHETIC FIXTURE · ' if synthetic else ''}{args.split}",
-                              artifact["model"].classes_)
+                              labels)
         (staging / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
         if args.overwrite and output.is_dir():
             # Keep backups outside staging so a failed rollback cannot delete them.

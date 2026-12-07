@@ -23,8 +23,10 @@ interrupted recordings. Use this USB path for ordinary takes and hard examples.
 With no transport option, the dashboard tries the primary MQTT broker in
 `config.json` if present. An optional `fallback` object can override `broker`
 and specify a saved Windows `wifi_profile`. The dashboard requests that profile
-and tries its broker if the primary route fails, then switches to USB if neither
-produces live telemetry. The right-side **Transport** row shows the selected route.
+and tries its broker if the primary route fails. Fresh controller status keeps
+Wi-Fi available for controller gestures even without live telemetry. Laptop
+inference requires live telemetry. The dashboard switches to USB when neither
+wireless route works. The right-side **Transport** row shows the selected route.
 If USB also loses telemetry, the dashboard returns to the wireless routes.
 
 Install `monitoring/requirements.txt`, then run `python monitoring/dashboard.py`

@@ -79,6 +79,22 @@ def test_pending_disarm_blocks_swipes_and_ack(live):
     assert r.snapshot()["mode_ack"] == command["id"]
 
 
+@pytest.mark.parametrize("twist_delivered", [True, False])
+def test_disarm_supersedes_pending_reconnect_arm(live, twist_delivered):
+    router, base, _, keyboard = live
+    arm = router.command(True)
+    if twist_delivered:
+        router.receive("events", dict(base, seq=1, gesture="twist"))
+        assert router.pending and not router.pending["armed"]
+        router.receive("status", dict(base, seq=2, armed=True, command_id=arm["id"]))
+        assert router.receive("events", dict(base, seq=3, gesture="swipe_right", armed=True)) == "suppressed"
+        command = router.pending
+    else:
+        command = arm
+    router.receive("status", dict(base, seq=4, command_id=command["id"]))
+    assert router.pending is None and not router.armed and not keyboard.keys
+
+
 def test_remap_and_timeout(live):
     r,b,now,k = live
     with pytest.raises(ValueError):r.remap({"swipe_left":"shell","swipe_right":"Right"})

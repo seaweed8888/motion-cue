@@ -59,6 +59,7 @@ class Deployment:
                     mode.enabled = self.router.local_armed
                     self.router.keyboard.enabled = mode.enabled and sys.platform == "win32"
                 elif outcome == "input-error":
+                    mode.enabled = False
                     detail = " | Could not send a key"
         status = f"Presentation mode {'on' if mode.enabled else 'off'}"
         if label != "Idle":

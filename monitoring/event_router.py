@@ -31,6 +31,8 @@ class Router:
         self.boot = None
         self.disable_keyboard_on_disconnect = False
         self.local_inference = False
+        self.input_failed = False
+        self.device_mode = None
         self.reset()
 
     def reset(self):
@@ -104,6 +106,7 @@ class Router:
         except OSError:
             self.reset()
             self.keyboard.enabled = False
+            self.input_failed = True
             return "input-error"
 
     def receive(self, kind, msg, retained=False):
@@ -148,15 +151,24 @@ class Router:
                     return "awaiting-disarm"
                 self.online, self.last_seen = True, now
                 self.armed = msg["armed"]
-                if self.pending and msg.get("command_id") == self.pending["id"]:
+                applied = self.pending and msg.get("command_id") == self.pending["id"]
+                # Keep the last mode through a reset, even if the UI has not polled yet.
+                if self.armed or applied or (self.device_mode and self.device_mode[0] == self.session):
+                    self.device_mode = self.session, self.armed
+                if applied:
                     if self.armed == self.pending["armed"]:
                         self.mode_ack = self.pending["id"]
-                        self.pending = None
+                    self.pending = None
                 return "status"
             gesture = msg["gesture"]
+            if self.online and (gesture == "twist" or (
+                    not msg["armed"] and self.device_mode and self.device_mode[0] == self.session)):
+                self.device_mode = self.session, msg["armed"]
             outcome, key = "suppressed", None
             if gesture == "twist":
                 self.armed = msg["armed"]
+                if not self.armed and self.pending and self.pending["armed"]:
+                    self.command(False)
                 outcome = "mode-change"
             elif gesture == "other":
                 outcome = "rejected"
@@ -175,7 +187,7 @@ class Router:
         with self.lock:
             self.expire(self.clock())
             return dict(broker=self.broker, error=self.error, online=self.online, armed=self.armed,
-                        session=self.session,
+                        session=self.session, device_mode=self.device_mode,
                         local_inference=self.local_inference, local_armed=self.local_armed,
                         pending=self.pending, mode_ack=self.mode_ack, mappings=self.mappings.copy(),
                         history=list(self.history), keyboard_enabled=self.keyboard.enabled)

@@ -13,7 +13,7 @@ def compile_cpp(directory, source, files=(), includes=()):
     compiler = new_compiler()
     objects = compiler.compile([str(source_path), *[str(ROOT/f) for f in files]],
         output_dir=str(directory), include_dirs=[*map(str,includes), str(ROOT/"firmware/include")],
-        extra_postargs=["/std:c++17", "/EHsc"] if sys.platform == "win32" else ["-std=c++17"])
+        extra_postargs=["/std:c++17", "/EHsc", "/UNDEBUG"] if sys.platform == "win32" else ["-std=c++17"])
     executable = directory/("check.exe" if os.name == "nt" else "check")
     compiler.link_executable(objects, str(executable), target_lang="c++")
     return executable

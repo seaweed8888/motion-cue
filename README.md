@@ -77,8 +77,10 @@ python -m venv .venv
 
 With the flashed ESP32 connected, close the flash monitor before opening the dashboard.
 The dashboard tries Wi-Fi/MQTT first using `monitoring/config.json` when available.
-If live telemetry is unavailable, it switches to USB and auto-detects a single
-supported adapter. The right-side **Transport** row shows which connection it is using.
+The dashboard can keep Wi-Fi for controller gestures while controller status is
+fresh. Laptop inference needs live telemetry. If Wi-Fi is unavailable, the
+dashboard switches to USB and auto-detects a single supported adapter. The
+right-side **Transport** row shows which connection it is using.
 Add `--serial COM5` to go straight to a specific USB port.
 Keep the IMU still for startup calibration. USB needs no MQTT broker.
 

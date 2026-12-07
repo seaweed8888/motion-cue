@@ -10,15 +10,17 @@ from training import train, evaluate, export_model, preprocess
 from training.augment import augment
 
 
-def test_evaluation_keeps_67_when_every_annotation_is_missed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("class_count,detected", [(5, False), (4, False), (4, True)])
+def test_evaluation_keeps_67_in_the_report(tmp_path, monkeypatch, class_count, detected):
     import matplotlib.pyplot as plt
     window = json.loads(Path("tests/fixtures/window.json").read_text())
     splits = {name: [f"one/{name}"] for name in ("train", "validation", "test")}
     events = [dict(user_id="one", session_id="test", recording_id=f"test-{label}",
-                   label=label, samples=window) for label in range(4)]
-    misses = [dict(user_id="one", session_id="test", recording_id="missed-67",
-                   label=4, start=0, end=1)]
-    model = RandomForestClassifier(n_estimators=1, random_state=1).fit(np.zeros((5, 55)), np.arange(5))
+                   label=label, samples=window) for label in range(5 if detected else 4)]
+    misses = [] if detected else [dict(user_id="one", session_id="test", recording_id="missed-67",
+                                       label=4, start=0, end=1)]
+    model = RandomForestClassifier(n_estimators=1, random_state=1).fit(
+        np.zeros((class_count, 55)), np.arange(class_count))
     model_path, events_path = tmp_path / "model.pkl", tmp_path / "events.json"
     model_path.write_bytes(pickle.dumps(dict(model=model, feature_version=1, threshold=.75,
                                            synthetic=True, splits=splits)))
@@ -32,8 +34,10 @@ def test_evaluation_keeps_67_when_every_annotation_is_missed(tmp_path, monkeypat
     monkeypatch.setattr(sys, "argv", ["evaluate", str(model_path), str(events_path), "--split", "test"])
     evaluate.main()
     metrics = json.loads((tmp_path / "test/metrics.json").read_text())
-    assert metrics["missing_detected_labels"] == [4]
-    assert metrics["segmentation"]["missed_annotation_count"] == 1
+    assert metrics["missing_detected_labels"] == ([] if detected else [4])
+    assert metrics["segmentation"]["missed_annotation_count"] == len(misses)
+    assert metrics["report"]["4"]["support"] == int(detected)
+    assert np.sum(metrics["confusion_matrix"]) == len(events)
     assert plotted == [(["Idle / other", "Left", "Right", "Twist", "67"], (5, 5))]
 
 
