@@ -13,5 +13,6 @@ firmware/include/config.h
 data/**/raw/
 data/**/processed/
 /graphify-out/
+/docs/
 .impeccable/
 .vscode/

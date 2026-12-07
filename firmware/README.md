@@ -145,8 +145,7 @@ events publish immediately with QoS 0. The trained segmentation still needs
 200 ms of quiet to finish a gesture; shortening that would change model inputs.
 These are configured timings, not measured end-to-end wireless latency.
 
-USB carries newline-delimited JSON with the existing
-[protocol envelopes](../docs/reference/mqtt-protocol.md) plus `kind` set to
+USB carries newline-delimited JSON with `kind` set to
 `telemetry`, `status`, or `events`. Host control pulses use the existing session
 and lease fields. Boot starts disarmed; loss of pulses disarms after 1200 ms,
 and a new host session clears pending gesture capture. Telemetry runs while disarmed.
@@ -166,8 +165,7 @@ from the repository root before building:
 ```
 
 The verified ESP-IDF 6.0.2 three-sample wireless build is 961,824 bytes, leaving 86,752 bytes
-in the current 1 MiB app partition. Check `idf.py size` after further changes;
-see the [dated build and test results](../docs/reports/experiments.md#final-model-and-wireless-build--2026-12-06).
+in the current 1 MiB app partition. Check `idf.py size` after further changes.
 
 The native studio sends keys only with Presentation mode enabled. Selecting a
 laptop model does not change the firmware model. Real-board calibration, axis

@@ -88,8 +88,7 @@ The native Qt studio shows live motion and telemetry health, records hard
 examples, and loads trusted local models for inference and presentation.
 Presentation mode enables Windows keys for armed gestures. In MQTT mode it starts a broker for a free, plain loopback MQTT endpoint or reuses an
 existing broker. You can open the studio without hardware. Live motion and
-recording need calibrated samples over USB or
-[MQTT telemetry](docs/reference/mqtt-protocol.md).
+recording need calibrated samples over USB or the Wi-Fi connection.
 
 ## Record, train, and evaluate
 
@@ -159,8 +158,7 @@ moving vertically in opposite directions; see the [effect guide](monitoring/READ
 ```
 
 The full suite includes native C++ checks and needs Microsoft C++ Build Tools
-on Windows. These tests are separate from an ESP-IDF board build. See the
-[experiment log](docs/reports/experiments.md) for dated results and untested hardware.
+on Windows. The ESP-IDF board build and physical hardware checks run separately.
 
 Raw recordings and processed session data are ignored by Git.
 See the [training commands](training/README.md), [data layout](data/README.md),
