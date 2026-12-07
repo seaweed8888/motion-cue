@@ -1,12 +1,24 @@
 # Windows host
 
+Use USB for training-data collection and Wi-Fi/MQTT for deployed inference.
+Collection uses `MOTIONCUE_WIRELESS 0`; wireless use requires rebuilding and
+flashing with `MOTIONCUE_WIRELESS 1`.
+
+For wireless presentation control, follow the [wireless setup](../firmware/README.md#wireless-setup),
+then run `python -m monitoring.dashboard --config monitoring/config.json`.
+The broker must listen on a LAN interface; the automatic loopback broker cannot
+accept connections from the board. The ESP32 firmware performs classification
+using `models/FINAL/best.pkl` exported as C; the studio model selector only
+changes laptop inference. Enable Presentation mode and twist to arm.
+
 For the ESP32-S3 with Adafruit MPU6050 (SDA GPIO5 / SCL GPIO6), follow the
 [firmware wiring and flash guide](../firmware/README.md), install the requirements,
 then run `python -m monitoring.dashboard --serial COM5` with the board's port.
 `--serial` alone auto-detects a single supported adapter. Close the flash monitor,
 press RESET, and keep the IMU still for startup calibration. USB streams directly
 into the studio without a broker. It retries disconnections and invalidates
-interrupted recordings. Omit `--serial` to keep using MQTT.
+interrupted recordings. Use this USB path for ordinary takes and hard examples.
+Omit `--serial` and supply the LAN broker config for wireless inference.
 
 Install `monitoring/requirements.txt`, then run `python monitoring/dashboard.py`
 or `python -m monitoring.dashboard` from the repository root. This opens a native
@@ -19,7 +31,10 @@ the MQTT listener and any local broker started by this dashboard.
 For plain loopback addresses (`127.0.0.1`, `localhost` or `::1`), the dashboard
 reuses an existing listener or starts its bundled Python MQTT broker in the
 background. No separate Mosquitto installation is needed. An existing broker
-is left running when the window closes. Startup failures appear in the dashboard.
+is left running when the window closes. Startup failures appear in the dashboard. Broker refusals and rejected subscriptions
+show the cause or topic. The host becomes ready only after its subscriptions are
+accepted. Any MQTT disconnect immediately invalidates an active take, including
+reconnects between UI refreshes.
 Remote brokers and TLS/username/password configurations still require a separately
 configured broker; automatic startup never replaces those with an anonymous server.
 The requirements use PySide6-Essentials, which includes Qt Widgets without the
@@ -67,7 +82,7 @@ refresh add latency beyond the desktop timer.
 
 ### Data collection
 
-Choose **Pre-model Data** to record without a model, using the same raw format
+Connect over USB and choose **Pre-model Data** to record without a model, using the same raw format
 as `training.collect`: metadata, samples, synthetic flag, and empty boundaries.
 Start a session, Record, Stop, then Save take. Files go to
 `data/<session>/raw/recording-<id>.json`. Add labeled boundaries before preprocessing.
@@ -75,7 +90,7 @@ Captures stop after 300 seconds; gaps or disconnects invalidate the take.
 
 ### Hard example mining
 
-Load a model, then choose **Hard Example Mining** in **Data collection**.
+For USB development captures, load a laptop model, then choose **Hard Example Mining** in **Data collection**.
 Enter a session name, click **Start session**, then press **V** to record one
 gesture. Start still,
 let the controller settle after the gesture, and press **C** to stop. The studio
@@ -100,9 +115,9 @@ to replay these windows.
 
 ### Browser presentation host (MQTT)
 
-The browser host supports `--serial COM5` and does not consume the USB studio’s
-local predictions. Current firmware does not publish MQTT; use an MQTT-capable
-source or the manual fixture to exercise this path.
+The wireless firmware runs the exported classifier and publishes gesture events
+over MQTT. The browser host consumes those events, not the studio’s laptop
+predictions. `--serial COM5` remains available for optional USB presentation checks.
 
 The separate browser host supports native Windows key
 injection using SendInput; it is disabled unless `--enable-keyboard` is supplied.
@@ -117,7 +132,8 @@ and give the device write access to its status/events/telemetry and read access
 to its control topic. Give the host the inverse rights. Keep passwords in ignored
 config files. TLS is supported with the system CA store (`tls: true`).
 
-In MQTT mode, the optional browser dashboard (`python -m monitoring.app`) requires a separate
+The optional browser dashboard supports `--serial COM5` for USB. In MQTT mode,
+`python -m monitoring.app --config monitoring/config.json` requires a separate
 MQTT broker and binds its HTTP server only to 127.0.0.1,
 uses same-origin request tokens for mutations,
 and streams bounded history through SSE. No remote hosting or database.

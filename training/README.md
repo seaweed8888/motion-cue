@@ -2,18 +2,22 @@
 
 Install training/requirements.txt. Run modules from the repository root.
 
-Use the USB studio’s **Pre-model Data** mode for the current ESP32 firmware,
-or the terminal collector for an MQTT source. Both save the same raw recording
-format. Add label boundaries
-before preprocessing. All takes sharing a user/session belong in the same split.
+Collect training data over USB using the studio’s **Pre-model Data** mode.
+Flash with `MOTIONCUE_WIRELESS 0`, connect by USB, and close other serial apps.
+Add label boundaries before preprocessing. All takes sharing a user/session belong in the same split.
 Use [dashboard hard example mining](../monitoring/README.md#hard-example-mining)
 to capture and review mismatches against a loaded model. Pass `--user` when
 launching the dashboard to set the recording user.
 
+Use `python -m training.label_take data/<session>` to list studio episode numbers.
+Mined examples keep their numbers but cannot be relabeled with this command.
+For a session shared by multiple users, add `--user` matching the studio recording user.
+Labeling and relabeling preserve episode order using the recording’s saved timestamp.
+
 Export settings follow the [emlearn tree documentation](https://emlearn.readthedocs.io/en/latest/tree_based_models.html).
 
 ```powershell
-python -m training.collect --user partner1
+python -m monitoring.dashboard --serial COM5 --user partner1
 python -m training.preprocess data/partner1-day1
 # Preprocess each other session the same way, then list all sessions.
 $sessions = @('data/partner1-day1', 'data/partner1-day2', 'data/partner1-day3', 'data/partner2-day1', 'data/partner2-day2', 'data/partner2-day3')
@@ -23,6 +27,15 @@ python -m training.evaluate models/baseline/unaugmented/model.pkl @sessions --sp
 python -m training.export_model models/baseline/unaugmented/model.pkl --output firmware/include/gesture_model.h
 ```
 
+After export, set `MOTIONCUE_WIRELESS 1`, configure Wi-Fi/MQTT, and rebuild/flash
+for [wireless inference](../firmware/README.md#wireless-setup). Classification runs
+on the ESP32; laptop models remain available for development checks.
+
+## Optional MQTT collector utility
+
+`training.collect` remains available for diagnostic MQTT sources; it is not the
+USB training-data collection path. Run `python -m training.collect --user partner1`
+only when deliberately testing an MQTT telemetry source.
 The collector opens an interactive Windows terminal workflow by default. Keys
 work immediately, without Enter:
 
@@ -42,6 +55,8 @@ Press V to start receiving samples, C to stop and review, then S to save or X to
 discard. X also discards an active recording. Q (or Ctrl+C) exits only when no
 recording is pending; save or explicitly discard first. The count is raw sensor
 samples, not recognized gestures. Collection stops for review after 300 seconds.
+An active take with no telemetry for more than 1.5 seconds is invalid and cannot
+be saved, even when the broker stays connected. Discard it and record again.
 
 If you omit `--session`, the collector asks for a name when you first save a
 stopped recording. Subsequent takes in that run use the same name. Each take gets
@@ -54,6 +69,8 @@ capture also works without an interactive terminal when you supply `--session`.
 The terminal collector requires a working MQTT broker and telemetry publisher;
 it has no USB serial option. Current firmware streams USB into the studio.
 Neither collector labels raw captures automatically.
+
+## Preprocess and split USB recordings
 
 Preprocessing a session folder reads its `raw/*.json` files and writes
 `processed/events.json` in that session. It lists detected windows under
@@ -68,7 +85,9 @@ missed gestures; automatic segmentation is not a substitute for annotations.
 
 The split JSON assigns complete sessions, e.g.
 `{"train":["partner1/partner1-day1","partner2/partner2-day1"],"validation":["partner1/partner1-day2","partner2/partner2-day2"],"test":["partner1/partner1-day3","partner2/partner2-day3"]}`.
-Use globally unique recording IDs. Training requires every supported class and
+Every session named in the split manifest must be present in the supplied events
+or missed annotations, including training sessions and warm-start inputs. Missing
+sessions are rejected before fitting. Use globally unique recording IDs. Training requires every supported class and
 each participating user in train and validation. With no label 4 in the event
 sources, coverage is IDs 0–3; if label 4 is present, coverage is IDs 0–4. Test
 sessions must be represented by events or missed annotations, but may lack

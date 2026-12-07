@@ -164,6 +164,7 @@ class Dashboard(QWidget):
     def __init__(self, router, monitor=None, settings=None, *, user=None):
         super().__init__()
         router.keyboard.enabled = False
+        router.disable_keyboard_on_disconnect = True
         self.router = router
         self.monitor = monitor or LiveMonitor(router.device_id)
         self.six_seven = SixSevenOverlay(self)
@@ -624,7 +625,7 @@ class Dashboard(QWidget):
 
     def refresh(self):
         host, live = self.router.snapshot(), self.monitor.snapshot()
-        if self.presentation.isChecked() and (not host["broker"] or live["recording_state"] != "idle"):
+        if self.presentation.isChecked() and (not host["broker"] or not host["keyboard_enabled"] or live["recording_state"] != "idle"):
             self.presentation.setChecked(False)
         self.presentation.setEnabled(sys.platform == "win32" and host["broker"] and live["recording_state"] == "idle")
         if not host["broker"] and live["online"]:
@@ -736,8 +737,8 @@ class Dashboard(QWidget):
 
     def toggle_presentation(self, enabled):
         with self.router.lock:
-            self.router.keyboard = Keyboard(enabled)
             self.router.reset()
+            self.router.keyboard = Keyboard(enabled)
         self.presentation.setText("Presentation mode · On" if enabled else "Presentation mode · Off")
 
     def toggle_fullscreen(self):
@@ -804,7 +805,7 @@ def main(argv=None):
             from monitoring.serial_listener import SerialListener
             listener = SerialListener(args.serial, router, monitor)
         else:
-            listener = Listener(config, router, telemetry=monitor.receive)
+            listener = Listener(config, router, telemetry=monitor.receive, disconnected=monitor.disconnected)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         parser.error(str(exc))
     app = QApplication(sys.argv[:1])

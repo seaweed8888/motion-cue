@@ -26,9 +26,11 @@ start with a letter/digit, and exclude Windows reserved names plus `sample`,
 `raw` and `processed`. User identity is separate from the lowercased session name.
 
 Recording JSON carries user/session/recording IDs, acquisition timestamps,
-sample_rate_hz, SI units, samples and labeled boundaries. See the
+sample_rate_hz, SI units, samples and labeled boundaries. New captures also store
+`saved_at_ns`, an immutable save timestamp used to order studio episodes. Labeling
+older captures preserves their existing filesystem ordering timestamp in this field. See the
 [training guide](../training/README.md).
-Raw USB studio and MQTT collector saves initially have empty `boundaries`;
+Training data is collected through the USB studio. Raw saves initially have empty `boundaries`;
 add reviewed `{start, end, label}` annotations before preprocessing. IDs 0–4
 are defined in [shared/labels.json](../shared/labels.json). Unannotated detected
 windows become `other`; unmatched annotations remain in `missed_annotations`.

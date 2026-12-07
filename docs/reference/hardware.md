@@ -18,13 +18,14 @@ The driver uses a 400 kHz I2C bus, 100 Hz output, ±8g acceleration,
 consecutive stationary samples, with a 30-second retry limit. It subtracts gyro
 bias and retains gravity. Samples use SI units and seconds since calibration.
 
-The primary console carries USB JSON. UART mode defaults to 460800 baud;
+In USB mode the primary console carries JSON. UART mode defaults to 460800 baud;
 native USB boards must select USB Serial/JTAG as the primary console. See the
 [build, flash and connection guide](../../firmware/README.md) and
-[wiring diagram](../wiring.svg). No device Wi-Fi transport is implemented.
+[wiring diagram](../wiring.svg). Wireless mode uses 2.4 GHz Wi-Fi and MQTT to a
+LAN broker; USB remains available for power and diagnostic logs.
 
 Twist toggles arm/disarm in code. A trained model is required for gesture
-recognition; the committed header rejects everything. Telemetry and raw
+recognition; the committed header contains `models/FINAL/best.pkl`. Telemetry and raw
 recording work without a model.
 
 Before collecting a real dataset, verify wiring against the board markings,

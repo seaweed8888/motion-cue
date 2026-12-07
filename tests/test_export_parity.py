@@ -1,8 +1,37 @@
 import numpy as np
 import pytest
+import pickle
+from pathlib import Path
 from sklearn.ensemble import RandomForestClassifier
 from training.export_model import export
 from .cpp import compile_cpp, run
+
+
+def test_final_firmware_model_matches_artifact(tmp_path):
+    artifact = pickle.loads(Path("models/FINAL/best.pkl").read_bytes())
+    export(artifact, tmp_path / "gesture_model.h")
+    assert (tmp_path / "gesture_model.h").read_bytes() == Path(
+        "firmware/include/gesture_model.h").read_bytes()
+    model = artifact["model"]
+    rng = np.random.default_rng(250)
+    samples = rng.normal(size=(256, 55)).astype(np.float32)
+    for feature in range(55):
+        thresholds = [threshold for tree in model.estimators_
+                      for index, threshold in zip(tree.tree_.feature, tree.tree_.threshold)
+                      if index == feature]
+        if thresholds:
+            samples[:, feature] = rng.uniform(min(thresholds)-1, max(thresholds)+1, 256)
+    executable = compile_cpp(tmp_path, '''
+#include "gesture_model.h"
+#include <iostream>
+#include <iomanip>
+int main(){float x[55],p[MOTIONCUE_CLASS_COUNT];while(std::cin>>x[0]){
+for(int i=1;i<55;++i)std::cin>>x[i];
+gesture_model_predict_proba(x,55,p,MOTIONCUE_CLASS_COUNT);
+for(float v:p)std::cout<<std::setprecision(9)<<v<<" ";std::cout<<"\\n";}}
+''', includes=[tmp_path])
+    actual = np.fromstring(run(executable, samples), sep=" ").reshape(-1, 5)
+    np.testing.assert_allclose(actual, model.predict_proba(samples), atol=.012, rtol=0)
 
 
 @pytest.mark.parametrize("class_count", [4, 5])

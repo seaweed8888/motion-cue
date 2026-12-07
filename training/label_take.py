@@ -5,7 +5,9 @@
     python -m training.label_take data/partner1-day1/raw/left.json swipe_left
 
 Episode numbers follow the studio's saved order. Use this only for takes that
-contain one gesture type; label `other` takes need no boundaries.
+contain one gesture type; label `other` takes need no boundaries. Mined examples
+keep their episode numbers but cannot be relabeled here. For sessions shared by
+multiple users, pass --user with the same recording user as the studio.
 """
 import argparse
 import json
@@ -13,20 +15,20 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .preprocess import load_recording, segment
+from .session_paths import saved_episodes, episode_saved_at
 
 LABELS = json.loads((Path(__file__).resolve().parents[1] / "shared/labels.json").read_text())
 IDS = {name: int(key) for key, name in LABELS.items()}
 SETTLE_SECONDS = 0.5
 
 
-def episodes(session):
-    def saved_at(path):
-        stat = path.stat()
-        return getattr(stat, "st_birthtime_ns", stat.st_mtime_ns), path.name
-    return sorted((session / "raw").glob("*.json"), key=saved_at)
+def episodes(session, user=None):
+    return [path for path, _, _ in saved_episodes(session, user)]
 
 
 def describe(path):
+    if path.parent.name == "hard_examples":
+        return f"Mined example (already labeled; cannot relabel here)  {path.name}"
     doc = load_recording(path)
     samples = doc["samples"]
     windows = list(segment(samples))
@@ -36,6 +38,8 @@ def describe(path):
 
 
 def label(path, label_id, replace):
+    if path.parent.name == "hard_examples":
+        raise SystemExit("Mined examples cannot be labeled with label_take; choose a raw recording")
     doc = json.loads(path.read_text(encoding="utf-8"))
     load_recording(path)  # same validation as preprocessing
     if doc["boundaries"] and not replace:
@@ -45,6 +49,7 @@ def label(path, label_id, replace):
     windows = [w for w in segment(doc["samples"]) if w[0, 0] - first >= SETTLE_SECONDS]
     doc["boundaries"] = [{"start": round(float(w[0, 0]), 4), "end": round(float(w[-1, 0]), 4), "label": label_id}
                          for w in windows]
+    doc["saved_at_ns"] = episode_saved_at(path, doc)
     temporary = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False, suffix=".tmp")
     try:
         with temporary as stream:
@@ -60,6 +65,7 @@ def main():
     parser.add_argument("session", type=Path, help="Session folder, e.g. data/partner1-day1, or one recording file")
     parser.add_argument("episode", nargs="?", help="Episode number shown in the studio (omit for a file)")
     parser.add_argument("label", nargs="?", choices=[n for n in IDS if n != "other"])
+    parser.add_argument("--user", help="Studio recording user; required when a session contains multiple users")
     parser.add_argument("--replace", action="store_true", help="Overwrite existing labels")
     args = parser.parse_args()
     if args.session.is_file():
@@ -72,7 +78,10 @@ def main():
         return
     if args.episode is not None:
         args.episode = int(args.episode)
-    paths = episodes(args.session)
+    try:
+        paths = episodes(args.session, args.user)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not paths:
         parser.error(f"No recordings in {args.session / 'raw'}")
     if args.episode is None:

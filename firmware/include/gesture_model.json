@@ -1,0 +1,8 @@
+{
+  "feature_version": 1,
+  "feature_count": 55,
+  "synthetic": false,
+  "leaf_bits": 8,
+  "dtype": "float",
+  "threshold": 0.4
+}

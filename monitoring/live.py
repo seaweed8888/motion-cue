@@ -14,7 +14,7 @@ import uuid
 import numpy as np
 from training.features import FEATURE_COUNT, FEATURE_VERSION, extract
 from training.preprocess import Segmenter
-from training.session_paths import session_name
+from training.session_paths import session_name, saved_episodes as session_episodes
 from training.telemetry import count_gaps, parse_telemetry
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,25 +36,7 @@ def gesture_scores(model, window):
 
 
 def saved_episodes(user, session):
-    directory = ROOT / "data" / session_name(session)
-    paths = [*directory.glob("raw/*.json"),
-             *directory.glob("processed/hard_examples/hard-example-*.json")]
-    episodes = []
-    for path in paths:
-        try:
-            stat = path.stat()
-            saved_at = getattr(stat, "st_birthtime_ns", stat.st_mtime_ns)
-            doc = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(doc, list):
-                doc, = doc
-            if doc.get("user_id") != user or doc.get("session_id") != session:
-                continue
-            boundaries = doc.get("boundaries", [])
-            label = doc.get("label", boundaries[0].get("label") if boundaries else None)
-            episodes.append((saved_at, path.name, (path, label, doc.get("hard_example", {}).get("prediction"))))
-        except (OSError, ValueError, AttributeError, TypeError):
-            continue
-    return [episode for _, _, episode in sorted(episodes)]
+    return session_episodes(ROOT / "data" / session_name(session), user, session)
 
 
 class LiveMonitor:
@@ -356,7 +338,7 @@ class LiveMonitor:
             samples = record["samples"]
             identifier = uuid.uuid4().hex
             doc = dict(record["metadata"], user_id=record["user_id"], session_id=record["session_id"],
-                       recording_id=identifier, synthetic=record["synthetic"], samples=samples,
+                       recording_id=identifier, saved_at_ns=time.time_ns(), synthetic=record["synthetic"], samples=samples,
                        boundaries=[])
         directory = Path(directory) if directory is not None else ROOT / "data" / record["session_id"] / "raw"
         directory.mkdir(parents=True, exist_ok=True)
@@ -395,7 +377,7 @@ class LiveMonitor:
             name = session_name(session if session is not None else record["session_id"])
             identifier = uuid.uuid4().hex
             review = record["review"]
-            doc = [dict(user_id=record["user_id"], session_id=name, recording_id=identifier,
+            doc = [dict(user_id=record["user_id"], session_id=name, recording_id=identifier, saved_at_ns=time.time_ns(),
                         samples=review["window"].tolist(), label=actual_label,
                         synthetic=record["synthetic"],
                         hard_example=dict(reasons=["misclassified"], prediction=inferred_label,

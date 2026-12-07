@@ -1,5 +1,10 @@
 # Transport protocol v1
 
+Training-data collection uses USB. Deployed inference runs on the ESP32 and
+delivers gestures over Wi-Fi/MQTT. Wireless telemetry is available for diagnostics;
+laptop inference is an optional development check. Switching transports requires
+changing `MOTIONCUE_WIRELESS` and rebuilding/flashing.
+
 ## Implemented USB transport
 
 Current ESP32 firmware uses newline-delimited JSON over its primary UART console
@@ -9,9 +14,26 @@ Host control frames have no `kind`; the host sends a pulse every 400ms.
 Boot logs share the console and are ignored by the serial listener. Frames over
 64 KiB are discarded through their newline. The studio retries disconnections,
 and interrupted recordings require a new take. There is no MQTT broker in USB
-mode, and current firmware does not implement Wi-Fi/MQTT.
+mode. Set `MOTIONCUE_WIRELESS 0` for USB; set it to 1 with network settings
+in `firmware/include/config.h` for Wi-Fi/MQTT.
 
-## MQTT host transport
+## Wi-Fi/MQTT transport
+
+The ESP32-S3 connects as a Wi-Fi station and uses the same topics as the host.
+Both endpoints wait for successful subscription acknowledgements before becoming
+ready. Connection refusals and subscription failures are reported by the host or
+firmware log. A host MQTT disconnect invalidates recording state immediately.
+The broker must be LAN-accessible. See [setup](../../firmware/README.md#wireless-setup).
+USB control is disabled in wireless mode. Incoming control messages must be
+nonretained, complete in one MQTT callback, below 1024 bytes, and on the exact
+device control topic. Embedded NULs and fragmented messages are rejected.
+Only the latest pulse is kept; pulses older than 400 ms locally or from a
+previous connection are discarded. Network callbacks never mutate gesture state;
+the application task resets it when the connection generation changes.
+Publishes use direct QoS 0 without an offline outbox. A failed publish invalidates
+the connection state. Network operations have a 100 ms timeout; sampling runs
+separately. Broker/client reconnect timing and host freshness checks still bound
+observed recovery; test these with the actual access point before presenting.
 
 One host, one device, prefix `motioncue/<device_id>/`. MQTT 3.1.1 clean sessions.
 All control/events/status use QoS 0 and retain=false; no command replay or queues.
@@ -62,7 +84,7 @@ does not directly produce presentation keys. It is at most 64 KiB per batch, non
 rows match the [feature specification](feature-spec.md). Batch at least 3 samples. Acquisition timestamps
 must be strictly increasing across the entire recording. Collection must not
 silently bridge restarts or sample loss; inspect timing gaps before training.
-The current board emits five samples per batch at a nominal 100 Hz. Host
+The current board emits three samples per batch at a nominal 100 Hz. Host
 validation rejects malformed envelopes, nonfinite samples and numeric overflow,
 non-increasing timestamps and gaps over 2.5 nominal sample intervals. The
 `synthetic` marker propagates into recordings.

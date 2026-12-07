@@ -211,8 +211,9 @@ def main():
     coverage = ("train", "validation")
     split = split_events(events, splits, coverage=coverage)
     held_out = held_out_misses(misses, splits)
-    for name, rows in held_out.items():
-        missing = set(splits[name]) - {session_key(row) for row in (*split[name], *rows)}
+    supplied_sessions = {session_key(row) for row in (*events, *misses)}
+    for name in ("train", "validation", "test"):
+        missing = set(splits[name]) - supplied_sessions
         if missing:
             raise ValueError(f"Missing {name} sessions: {', '.join(sorted(missing))}")
     fingerprints = {name: holdout_fingerprint(split[name], rows) for name, rows in held_out.items()}

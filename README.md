@@ -3,18 +3,41 @@
 Motion Cue is an ESP32-S3 gesture controller in development for Windows
 presentations. Implemented gesture logic uses twist to arm or disarm and left/right swipes
 to send mapped keys while armed. Label `67` triggers a visual effect. Recognition
-requires a trained model; the checked-in firmware model is a reject-all placeholder.
+uses the final five-class model exported from `models/FINAL/best.pkl`.
 
 The Windows studio, browser host, and model training pipeline are implemented.
 The ESP-IDF firmware reads an Adafruit MPU6050 on SDA GPIO5 / SCL GPIO6,
-calibrates gyro bias at startup, and streams 100 Hz data to the studio over USB.
-See the [wiring and flashing guide](firmware/README.md). Wi-Fi transport is not implemented.
-This checkout contains a synthetic recording for
-pipeline checks. A real dataset, trained gesture model, and measured accuracy
-are still pending.
+calibrates gyro bias at startup, and streams 100 Hz data over USB or Wi-Fi/MQTT.
+See the [wiring and wireless setup guide](firmware/README.md). Wireless mode uses
+a broker on your private LAN and runs gesture classification on the ESP32-S3.
+The final model is marked non-synthetic; physical wireless reliability and
+end-to-end recognition still require a board trial.
 
-## Present over USB
+## Workflow: USB collection, wireless inference
 
+Collect training data over USB with `MOTIONCUE_WIRELESS 0` and the studio's
+**Pre-model Data** mode. Label, train, evaluate, and export on the laptop.
+Then set `MOTIONCUE_WIRELESS 1`, configure Wi-Fi/MQTT, and rebuild/flash.
+The ESP32 runs the exported model and sends gesture events wirelessly to the host.
+A laptop model is optional for development checks, not required for presentation.
+Switching transports currently requires rebuilding/flashing.
+
+## Present wirelessly
+
+Follow [wireless setup](firmware/README.md#wireless-setup) to configure the board,
+start a LAN-accessible broker, and flash the final model. Then run:
+
+```powershell
+.venv/Scripts/python -m monitoring.dashboard --config monitoring/config.json
+```
+
+Enable Presentation mode, focus your slideshow, and twist to arm. Use one host
+at a time. The board needs power from a suitable USB supply or power bank;
+it no longer needs a USB data connection to the laptop.
+
+## Optional USB presentation check
+
+Set `MOTIONCUE_WIRELESS 0` in the firmware config and rebuild/flash for USB data.
 Run `python main.py` on Windows after installing `monitoring/requirements.txt`.
 Use `python main.py --serial COM5` if automatic port detection cannot choose your board.
 Turn on **Presentation mode** at the top right, focus PowerPoint or your slideshow,
@@ -22,8 +45,8 @@ and twist to arm. Left/right swipes send arrow keys; twist again to disarm.
 The toggle starts off and turns off on disconnect, recording or closing the dashboard.
 Close other serial apps before launching.
 
-Presentation controls use firmware gesture events. Export and flash a trained model;
-the checked-in placeholder cannot recognize gestures. Selecting a laptop model in
+Presentation controls use firmware gesture events. Build and flash the exported
+final model. Selecting a laptop model in
 the studio does not replace the firmware model.
 
 ## Run the Windows studio
@@ -58,18 +81,18 @@ With a separate MQTT broker running, launch the browser host and open
 
 The default is a dry run. On Windows, add `--enable-keyboard` to send keys to the
 focused presentation when an armed controller reports an accepted swipe. Run one
-control host per device. The browser host accepts MQTT events, not USB serial;
-the current board firmware streams USB only. See the [host guide](monitoring/README.md) for broker
-configuration.
+control host per device. Use `--config monitoring/config.json` for your wireless
+broker, or `--serial COM5` for a USB firmware build. See the
+[host guide](monitoring/README.md) for broker configuration.
 
 ## Record, train, and evaluate
 
 Install the training dependencies with
 `.venv/Scripts/python -m pip install -r training/requirements.txt`.
 
-1. **Record a session.** For the USB board, use the studio’s **Pre-model Data**
-   mode. For an MQTT source, use the [terminal collector](training/README.md);
-   it prompts for a session name on first save if you omit it. The studio's [Hard Example Mining](monitoring/README.md#hard-example-mining)
+1. **Record a session over USB.** Flash with `MOTIONCUE_WIRELESS 0`, then run
+   `python -m monitoring.dashboard --serial COM5 --user partner1`. Use **Pre-model Data**
+   and start a named session. The studio's [Hard Example Mining](monitoring/README.md#hard-example-mining)
    panel saves reviewed mismatches against a loaded model.
 2. **Review and preprocess.** Check the gesture labels and boundaries. Run
    `.venv/Scripts/python -m training.preprocess data/partner1-day1` for a
@@ -84,7 +107,8 @@ Install the training dependencies with
 4. **Evaluate and export.** Use validation to select the model and rejection
    threshold, then evaluate once on held-out test sessions. Reports record
    input hashes and keep segmentation misses separate from classifier scores.
-   Export a reviewed model as a C header for the firmware.
+   Export a reviewed model as a C header, then rebuild/flash with
+   `MOTIONCUE_WIRELESS 1` for wireless inference.
 
 ### Training files
 

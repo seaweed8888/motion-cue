@@ -44,6 +44,7 @@ private:
     uint32_t last=0;
 };
 int classify(const Features& values);
+extern const bool model_ready;
 int process_sample(Segmenter& segmenter, Session& session, const Sample& sample);
 // Driver must supply calibrated SI units and acquisition timestamps.
 bool imu_begin();

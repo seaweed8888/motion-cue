@@ -30,23 +30,25 @@ The studio supports development and evaluation. Presentation keyboard output is 
 - Run the native studio with `python monitoring/dashboard.py`. Start maximized
   with normal minimize/maximize/close controls; Esc leaves optional fullscreen
   and F11 toggles it.
-- Receive calibrated six-channel IMU samples over USB (`--serial COMx`) or MQTT.
-  The implemented ESP32 firmware streams USB; device Wi-Fi is not implemented.
-- Load trusted local `.pkl` training artifacts from `models/` and run inference
-  on the laptop. Remember the selected model and inference thresholds.
+- Collect calibrated six-channel IMU training data over USB (`--serial COMx`)
+  with `MOTIONCUE_WIRELESS 0`. Rebuild/flash with `MOTIONCUE_WIRELESS 1` for
+  deployed inference on the ESP32 and wireless gesture delivery to the host.
+- For development checks and USB hard-example mining, load trusted local `.pkl`
+  training artifacts from `models/` and run inference on the laptop. Remember the selected model and inference thresholds.
 - Set the recording user at launch with `--user`, then start a named session.
   Pre-model Data saves raw takes with empty boundaries under `data/<session>/raw/`.
   Hard Example Mining saves reviewed model mismatches under
   `data/<session>/processed/hard_examples/`. Stop before saving or discarding.
-- The CLI collector also supports V to start, C to stop, S to save, X to
-  discard, and Q to quit, with live raw-sample counts.
+- The optional MQTT CLI collector remains a diagnostic utility; planned training
+  collection uses the USB studio.
 - Keep recordings from the same user/session together in training splits.
   Use the existing CLI tools for preprocessing, training, evaluation and export.
 
 ## Capabilities and Constraints
 
-- The studio never injects keyboard input. The separate browser host can
-  explicitly enable Windows presentation-key output. Run only one host at a time.
+- The studio sends Windows presentation keys only with Presentation mode enabled.
+  The browser host requires `--enable-keyboard`. Both consume firmware gesture
+  events; run only one host at a time.
 - The center shows a bounded motion trace driven by gravity-compensated
   acceleration and gyroscope rotation, with Idle or the inferred gesture above
   it. The trace is approximate, not a measured physical position; roll/pitch
@@ -60,7 +62,7 @@ The studio supports development and evaluation. Presentation keyboard output is 
 - Empty or invalid recordings cannot be saved; unsaved takes require an
   explicit save/discard decision before closing. Existing files are preserved.
 - ESP32-S3 firmware reads an Adafruit MPU6050 at 100 Hz over I2C (GPIO5/6),
-  calibrates gyro bias while stationary, and streams USB JSON. Exact development
+  calibrates gyro bias while stationary, and streams USB or MQTT JSON. Exact development
   board revision and physical performance remain unverified. Firmware model
   inference is disabled until a model is exported.
 - Four-class and five-class models use 55 inputs. A confident local `67`

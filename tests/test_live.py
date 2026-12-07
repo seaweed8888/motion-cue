@@ -176,6 +176,7 @@ def test_mined_capture_is_training_compatible(reviewed_take, tmp_path):
     live, expected = reviewed_take
     path = live.save_hard_example(tmp_path, actual_label=3, inferred_label=2)
     doc, = load_events([path])
+    assert type(doc["saved_at_ns"]) is int and doc["saved_at_ns"] > 0
     assert doc["samples"] == expected.tolist()
     assert doc["synthetic"] and doc["user_id"] == "one" and doc["session_id"] == "day1"
     assert doc["label"] == 3 and doc["hard_example"]["model_prediction"] == 2
@@ -425,6 +426,7 @@ def test_pre_model_collects_raw_without_model(tmp_path):
     live.stop_recording()
     path = live.save_pre_model(tmp_path)
     doc = json.loads(path.read_text())
+    assert type(doc["saved_at_ns"]) is int and doc["saved_at_ns"] > 0
     assert doc["boundaries"] == [] and doc["synthetic"]
     assert doc["session_id"] == "day1" and doc["user_id"] == "one"
     np.testing.assert_allclose(doc["samples"], rows)

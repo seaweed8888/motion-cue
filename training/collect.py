@@ -43,6 +43,8 @@ def main():
     config = json.loads(Path(args.config).read_text())
     samples, metadata, failures = [], {}, []
     synthetic = False
+    last_received = None
+    started = time.monotonic()
     lock = threading.Lock()
     state = "recording" if args.seconds is not None else "idle"
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
@@ -53,9 +55,15 @@ def main():
     def connected(c, u, f, reason, props):
         if not reason.is_failure:
             c.subscribe(f"motioncue/{config['device_id']}/telemetry", qos=0)
+    def check_silence():
+        last = last_received if last_received is not None else started
+        if state == "recording" and not failures and time.monotonic() - last > 1.5:
+            failures.append("Telemetry stopped during capture; discard and record again")
+
     def received(c, u, msg):
-        nonlocal synthetic
+        nonlocal synthetic, last_received
         with lock:
+            check_silence()
             if state != "recording" or failures:
                 return
             try:
@@ -67,6 +75,7 @@ def main():
                     raise ValueError("Device restarted or metadata changed")
                 if count_gaps(batch[:, 0], meta["sample_rate_hz"], samples[-1][0] if samples else None):
                     raise ValueError("Acquisition gap; discard and record again")
+                last_received = time.monotonic()
                 metadata.update(meta)
                 samples.extend(batch.tolist())
                 synthetic |= bool(doc.get("synthetic", False))
@@ -88,7 +97,7 @@ def main():
             except (EOFError, KeyboardInterrupt):
                 raise ValueError("Session name entry cancelled") from None
         doc = dict(metadata, user_id=args.user, session_id=args.session,
-                   recording_id=uuid.uuid4().hex, samples=samples, boundaries=[], synthetic=synthetic)
+                   recording_id=uuid.uuid4().hex, saved_at_ns=time.time_ns(), samples=samples, boundaries=[], synthetic=synthetic)
         if output is None:
             path = Path("data") / args.session / "raw" / f"recording-{doc['recording_id']}.json"
         else:
@@ -117,6 +126,7 @@ def main():
             print(f"Collecting for {args.seconds:g} seconds...")
             time.sleep(args.seconds)
             with lock:
+                check_silence()
                 state = "review"
                 save(1)
             return
@@ -131,6 +141,7 @@ def main():
             except KeyboardInterrupt:
                 key = "q"
             with lock:
+                check_silence()
                 if state == "recording" and time.monotonic() - started >= 300:
                     print("\n300-second limit reached; recording stopped for review.")
                     key = "c"
@@ -141,6 +152,7 @@ def main():
                         print("\nBroker offline. Waiting for connection; press V to retry.")
                     else:
                         state, started, last_count = "recording", time.monotonic(), -1
+                        last_received = None
                         print(f"\nRecording {number} started. C stop | X discard")
                 elif key == "c" and state == "recording":
                     state = "review"

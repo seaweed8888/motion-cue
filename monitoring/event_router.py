@@ -15,9 +15,12 @@ class Router:
         self.broker = False
         self.error = None
         self.boot = None
+        self.disable_keyboard_on_disconnect = False
         self.reset()
 
     def reset(self):
+        if self.disable_keyboard_on_disconnect and getattr(self, "online", False):
+            self.keyboard.enabled = False
         self.session = uuid.uuid4().hex
         self.leases = {}
         self.armed = self.online = False

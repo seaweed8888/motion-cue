@@ -5,6 +5,7 @@
 #define MOTIONCUE_CLASS_COUNT 4
 #endif
 namespace motioncue {
+const bool model_ready = MOTIONCUE_MODEL_READY;
 int classify(const Features& values) {
 #if MOTIONCUE_MODEL_READY
     float probabilities[MOTIONCUE_CLASS_COUNT]{};

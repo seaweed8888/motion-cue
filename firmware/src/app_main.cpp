@@ -1,5 +1,5 @@
 #include "motioncue.h"
-#include "gesture_model.h"
+#include "wireless.h"
 #include "cJSON.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -18,12 +18,16 @@
 #if __has_include("config.h")
 #include "config.h"
 #endif
+#ifndef MOTIONCUE_WIRELESS
+#define MOTIONCUE_WIRELESS 0
+#endif
 #ifndef MOTIONCUE_DEVICE_ID
 #define MOTIONCUE_DEVICE_ID "controller01"
 #endif
 
 namespace {
-struct Batch { motioncue::Sample samples[5]; };
+constexpr int batch_samples = 3;
+struct Batch { motioncue::Sample samples[batch_samples]; };
 QueueHandle_t batches;
 char boot[33];
 uint64_t sequence = 0;
@@ -32,7 +36,14 @@ motioncue::Segmenter segmenter;
 
 void send(cJSON* doc) {
     char* line = cJSON_PrintUnformatted(doc);
-    if (line) { puts(line); free(line); }
+    if (line) {
+#if MOTIONCUE_WIRELESS
+        motioncue::wireless_send(cJSON_GetObjectItemCaseSensitive(doc, "kind")->valuestring, line);
+#else
+        puts(line);
+#endif
+        free(line);
+    }
     cJSON_Delete(doc);
 }
 cJSON* envelope(const char* kind) {
@@ -51,7 +62,7 @@ void status(const char* gesture = nullptr) {
     cJSON_AddStringToObject(doc, "command_id", session.command_id.c_str());
     cJSON_AddBoolToObject(doc, "armed", session.mode.armed);
     cJSON_AddBoolToObject(doc, "online", true);
-    cJSON_AddStringToObject(doc, "model_version", MOTIONCUE_MODEL_READY ? "exported" : "untrained");
+    cJSON_AddStringToObject(doc, "model_version", motioncue::model_ready ? "exported" : "untrained");
     cJSON_AddNumberToObject(doc, "feature_version", 1);
     if (gesture) cJSON_AddStringToObject(doc, "gesture", gesture);
     send(doc);
@@ -85,6 +96,15 @@ void control(char* line) {
     cJSON_Delete(doc);
 }
 void poll_control() {
+#if MOTIONCUE_WIRELESS
+    if (motioncue::wireless_reset()) {
+        session.disconnect();
+        segmenter = motioncue::Segmenter{};
+        xQueueReset(batches);
+    }
+    char line[1024];
+    if (motioncue::wireless_control(line)) control(line);
+#else
     static char line[1024];
     static size_t used = 0;
     static bool overflow = false;
@@ -99,13 +119,14 @@ void poll_control() {
             else overflow = true;
         }
     }
+#endif
 }
 void acquire(void*) {
     Batch batch;
     int count = 0;
     while (true) {
         if (motioncue::imu_read(batch.samples[count])) {
-            if (++count == 5) {
+            if (++count == batch_samples) {
                 // Drop rather than block sampling; original timestamps expose loss to the host.
                 xQueueSend(batches, &batch, 0);
                 count = 0;
@@ -144,6 +165,9 @@ extern "C" void app_main() {
         puts("Unable to start acquisition");
         return;
     }
+#if MOTIONCUE_WIRELESS
+    motioncue::wireless_start(MOTIONCUE_DEVICE_ID);
+#endif
     while (true) {
         bool was_live = session.live;
         session.tick(uint32_t(esp_timer_get_time() / 1000));
@@ -165,7 +189,7 @@ extern "C" void app_main() {
             for (float value : sample.axis) cJSON_AddItemToArray(row, cJSON_CreateNumber(value));
             cJSON_AddItemToArray(rows, row);
             // Device gestures stay disabled until a real model is exported.
-            if (MOTIONCUE_MODEL_READY) {
+            if (motioncue::model_ready) {
                 int label = motioncue::process_sample(segmenter, session, sample);
                 const char* labels[] = {"other", "swipe_left", "swipe_right", "twist", "67"};
                 if (label >= 0 && label <= 4) status(labels[label]);
