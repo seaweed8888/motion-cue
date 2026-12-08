@@ -27,15 +27,16 @@ python -m training.evaluate models/baseline/unaugmented/model.pkl @sessions --sp
 python -m training.export_model models/baseline/unaugmented/model.pkl --output firmware/include/gesture_model.h
 ```
 
-After export, set `MOTIONCUE_WIRELESS 1`, configure Wi-Fi/MQTT, and rebuild/flash
+After export, set `MOTIONCUE_WIRELESS 1`, configure Wi-Fi, and rebuild/flash
 for [wireless inference](../firmware/README.md#wireless-setup). Classification runs
 on the ESP32; laptop models remain available for development checks.
 
-## Optional MQTT collector utility
+## Optional wireless collector
 
-`training.collect` remains available for diagnostic MQTT sources; it is not the
-USB training-data collection path. Run `python -m training.collect --user partner1`
-only when deliberately testing an MQTT telemetry source.
+Use `training.collect` for diagnostic Wi-Fi recording. Install the monitoring
+requirements and run `python -m training.collect --config monitoring/config.json
+--user partner1`. This uses the [same listener settings](../monitoring/README.md#wireless-listener)
+as the studio. Close the studio before starting the collector.
 The collector opens an interactive Windows terminal workflow by default. Keys
 work immediately, without Enter:
 
@@ -56,7 +57,7 @@ discard. X also discards an active recording. Q (or Ctrl+C) exits only when no
 recording is pending; save or explicitly discard first. The count is raw sensor
 samples, not recognized gestures. Collection stops for review after 300 seconds.
 An active take with no telemetry for more than 1.5 seconds is invalid and cannot
-be saved, even when the broker stays connected. Discard it and record again.
+be saved, even when the socket stays open. Discard it and record again.
 
 If you omit `--session`, the collector asks for a name when you first save a
 stopped recording. Subsequent takes in that run use the same name. Each take gets
@@ -66,8 +67,7 @@ are never overwritten. Add manual gesture annotations after saving.
 
 For a single timed capture that saves automatically, pass `--seconds 30`. Timed
 capture also works without an interactive terminal when you supply `--session`.
-The terminal collector requires a working MQTT broker and telemetry publisher;
-it has no USB serial option. Current firmware streams USB into the studio.
+Use the studio for USB serial collection.
 Neither collector labels raw captures automatically.
 
 ## Preprocess and split USB recordings
@@ -78,6 +78,8 @@ Preprocessing a session folder reads its `raw/*.json` files and writes
 with its file and timestamp. Capture
 records continuous calibrated six-channel samples. Add `boundaries` entries
 `{"start":1.0,"end":1.4,"label":3}` in acquisition seconds before preprocessing.
+The default motion onset thresholds are 1.2 m/s² and 1.4 rad/s. Use the
+original processed events when evaluating a model with saved holdout fingerprints.
 Give each gesture its own annotation. Preprocessing flags an annotation that
 matches multiple detected windows. Unannotated segments become class 0 (other).
 Review segment boundaries and

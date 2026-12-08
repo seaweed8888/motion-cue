@@ -7,9 +7,9 @@ uses the final five-class model exported from `models/FINAL/best.pkl`.
 
 The Windows dashboard and model training pipeline are implemented.
 The ESP-IDF firmware reads an Adafruit MPU6050 on SDA GPIO5 / SCL GPIO6,
-calibrates gyro bias at startup, and streams 100 Hz data over USB or Wi-Fi/MQTT.
-See the [wiring and wireless setup guide](firmware/README.md). Wireless mode uses
-a broker on your private LAN and runs gesture classification on the ESP32-S3.
+calibrates gyro bias at startup, and streams 100 Hz data over USB or Wi-Fi.
+See the [wiring and wireless setup guide](firmware/README.md). Over Wi-Fi, the ESP32-S3 classifies gestures and connects directly to the laptop
+over TCP on your private LAN.
 The final model is marked non-synthetic; physical wireless reliability and
 end-to-end recognition still require a board trial.
 
@@ -17,7 +17,7 @@ end-to-end recognition still require a board trial.
 
 Collect training data over USB with `MOTIONCUE_WIRELESS 0` and the studio's
 **Pre-model Data** mode. Label, train, evaluate, and export on the laptop.
-Then set `MOTIONCUE_WIRELESS 1`, configure Wi-Fi/MQTT, and rebuild/flash.
+Then set `MOTIONCUE_WIRELESS 1`, configure Wi-Fi, and rebuild/flash.
 The ESP32 runs the exported model and sends gesture events wirelessly to the host.
 A laptop model can also drive presentations from live telemetry.
 The wireless build can fall back to USB after trying its configured Wi-Fi networks.
@@ -25,7 +25,7 @@ The wireless build can fall back to USB after trying its configured Wi-Fi networ
 ## Present wirelessly
 
 Follow [wireless setup](firmware/README.md#wireless-setup) to configure the board,
-start a LAN-accessible broker, and flash the final model. Then run:
+configure the laptop listener, and flash the final model. Then run:
 
 ```powershell
 .venv/Scripts/python -m monitoring.dashboard --config monitoring/config.json
@@ -76,19 +76,19 @@ python -m venv .venv
 ```
 
 With the flashed ESP32 connected, close the flash monitor before opening the dashboard.
-The dashboard tries Wi-Fi/MQTT first using `monitoring/config.json` when available.
+The dashboard tries Wi-Fi first using `monitoring/config.json` when available.
 The dashboard can keep Wi-Fi for controller gestures while controller status is
 fresh. Laptop inference needs live telemetry. If Wi-Fi is unavailable, the
 dashboard switches to USB and auto-detects a single supported adapter. The
 right-side **Transport** row shows which connection it is using.
 Add `--serial COM5` to go straight to a specific USB port.
-Keep the IMU still for startup calibration. USB needs no MQTT broker.
+Keep the IMU still for startup calibration.
 
 The native Qt studio shows live motion and telemetry health, records hard
 examples, and loads trusted local models for inference and presentation.
-Presentation mode enables Windows keys for armed gestures. In MQTT mode it starts a broker for a free, plain loopback MQTT endpoint or reuses an
-existing broker. You can open the studio without hardware. Live motion and
-recording need calibrated samples over USB or the Wi-Fi connection.
+Presentation mode enables Windows keys for armed gestures. You can open the
+studio without hardware. Live motion and recording need calibrated samples over
+USB or the Wi-Fi connection.
 
 ## Record, train, and evaluate
 

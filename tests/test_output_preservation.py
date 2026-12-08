@@ -101,6 +101,27 @@ def test_evaluation_overwrite_preserves_previous_results(evaluation, monkeypatch
         assert not list(output.parent.glob(".evaluation-backup-*"))
 
 
+def test_evaluation_rejects_second_writer_during_publication(evaluation, monkeypatch):
+    replace = Path.replace
+    competing_writes = []
+
+    def install(source, target):
+        result = replace(source, target)
+        if target == evaluation / "confusion_matrix.png" and not competing_writes:
+            competing_writes.append(target)
+            with pytest.raises(SystemExit, match="Another evaluation is writing"):
+                evaluate.main()
+        return result
+
+    monkeypatch.setattr(Path, "replace", install)
+    evaluate.main()
+    assert len(competing_writes) == 1
+    assert (evaluation / "confusion_matrix.png").read_bytes() == b"new plot"
+    assert json.loads((evaluation / "metrics.json").read_text())["split"] == "test"
+    monkeypatch.setattr(Path, "replace", replace)
+    evaluate.main()
+
+
 @pytest.mark.parametrize("alias", [False, True])
 def test_evaluation_rejects_input_collision(evaluation, monkeypatch, alias):
     source = evaluation.parent / "events.json"

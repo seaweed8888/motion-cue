@@ -2,7 +2,7 @@
 
 Native ESP-IDF 6.x firmware. No Arduino libraries or PlatformIO needed.
 The board runs the final five-class Random Forest from `models/FINAL/best.pkl`
-and streams calibrated 100 Hz samples over Wi-Fi/MQTT or USB. Recording and
+and streams calibrated 100 Hz samples over Wi-Fi or USB. Recording and
 laptop inference remain available independently of device gesture events.
 
 ## Collection and deployment
@@ -19,16 +19,17 @@ The wireless build can also stream over USB when neither wireless profile works.
 Use a private 2.4 GHz WPA2-Personal network or hotspot with device-to-device
 traffic allowed. Captive portals and enterprise Wi-Fi are not supported here.
 
-1. Create a dedicated TLS certificate named `motioncue-broker` and keep its
-   private key outside the repository. Configure the dashboard broker using
-   the [host setup](../monitoring/README.md#local-wireless-broker).
-2. Copy `firmware/include/config.example.h` to the ignored `firmware/include/config.h`.
-   Set the Wi-Fi credentials, a `mqtts://` URI for the laptop’s LAN address, and
-   the controller credentials. Match `MOTIONCUE_DEVICE_ID` with the dashboard’s
-   `device_id`. Put the broker certificate in `MOTIONCUE_MQTT_CA` as a PEM string
-   with newline escapes. Define `MOTIONCUE_MQTT_DISCOVERY` to listen for broker
-   address announcements if the laptop’s IP may change. Keep the configured
-   URI as a fallback for networks that block broadcasts.
+1. Create a dedicated TLS certificate named `motioncue-host` and set up the
+   [Windows listener](../monitoring/README.md#wireless-listener).
+2. Copy `firmware/include/config.example.h` to ignored `firmware/include/config.h`.
+   Set the Wi-Fi credentials, the laptop's IPv4 address in `MOTIONCUE_TCP_HOST`,
+   and the matching `MOTIONCUE_TCP_TOKEN`. Set `MOTIONCUE_TCP_PORT` to match the
+   host port. Match `MOTIONCUE_DEVICE_ID` with the host's `device_id`. Put the
+   host certificate in `MOTIONCUE_TCP_CA` as a PEM string with newline escapes.
+   For a certificate with a different DNS name, set `MOTIONCUE_TCP_SERVER_NAME`.
+   Discovery can find the laptop when its address changes. Keep the configured
+   IPv4 address for networks that block broadcasts.
+
 3. Build and flash using the instructions below. Keep the sensor still during
    startup calibration, then run from the repository root:
 
@@ -45,12 +46,9 @@ releases it and tries Wi-Fi again. A USB power bank can power an untethered demo
 clears the session and requires a fresh disarmed handshake. The studio restores
 Presentation mode after a reconnect within 60 seconds. After a longer
 disconnect, twist to turn it on again.
-If connection fails, check broker reachability, credentials, firewall, and access
-point client isolation. Logs never print the configured passwords. The board waits for its control-topic
-subscription acknowledgement before accepting controls or publishing telemetry.
-Connection refusals log the MQTT code (4: bad credentials; 5: not authorized).
-Subscription failures name the control topic; correct broker permissions and
-restart the board. Host refusals and rejected topics appear in the studio.
+If connection fails, check the laptop address, certificate, controller token,
+firewall, and access point client isolation. Connection and authentication
+errors appear in the studio or on the board console.
 
 For a dedicated USB build, set `MOTIONCUE_WIRELESS 0` and rebuild/flash. Builds
 without `config.h` also default to USB. The dashboard command
@@ -100,7 +98,7 @@ can vary by SDK version):
   Older `sdkconfig` files may retain 3584; the larger stack covers JSON, feature
   extraction and wireless control handling.
 
-The first build downloads the managed Espressif cJSON and MQTT components;
+The first build downloads the managed Espressif cJSON component;
 `dependencies.lock` records the resolved versions. The optional
 Makefile still provides `make build` and `make flash PORT=COM5`.
 
@@ -116,8 +114,7 @@ From the repository root, install the updated monitoring requirements, then:
 Use your actual COM port. `--serial` without a port auto-detects a single
 Espressif, CP210x, CH34x or FTDI adapter; with multiple adapters, specify the
 port explicitly. Close `idf.py monitor` and other serial terminals first.
-USB mode starts no broker and needs no network credentials. The host's existing
-MQTT mode remains available when `--serial` is omitted.
+USB mode needs no network credentials. Omit `--serial` to allow Wi-Fi.
 
 Press RESET and keep the sensor still for at least two seconds. Calibration
 retries motion for up to 30 seconds; failure stops acquisition and prints a
@@ -135,26 +132,27 @@ checks acceleration magnitude and movement, and preserves gravity. Axes stay in
 the sensor frame; verify physical axis signs against your mounting before collecting
 training data. Output is m/s² and rad/s, timestamped at acquisition.
 
-A separate acquisition task keeps sampling during USB or MQTT writes. Three samples
+A separate acquisition task keeps sampling during USB or TCP writes. Three samples
 per batch go through a bounded queue; overflow drops data and leaves timestamp
 gaps visible to the studio. Bad or missing batches must not be used for training.
 
 At 100 Hz, three-sample batches take 30 ms instead of 50 ms, reducing the oldest
-sample's batching wait from 40 to 20 ms. Wi-Fi power saving is disabled and MQTT
-events publish immediately with QoS 0. The trained segmentation still needs
+sample's batching wait from 40 to 20 ms. Wi-Fi power saving is disabled. The
+network task sends events as soon as the connection can accept them. The trained segmentation still needs
 200 ms of quiet to finish a gesture; shortening that would change model inputs.
 These are configured timings, not measured end-to-end wireless latency.
 
-USB carries newline-delimited JSON with `kind` set to
+USB and Wi-Fi carry newline-delimited JSON with `kind` set to
 `telemetry`, `status`, or `events`. Host control pulses use the existing session
 and lease fields. Boot starts disarmed; loss of pulses disarms after 1200 ms,
 and a new host session clears pending gesture capture. Telemetry runs while disarmed.
 
 The label map is 0 `other`, 1 `swipe_left`, 2 `swipe_right`, 3 `twist`, and
-4 `67`. Twist toggles armed mode. Swipes and `67` pass through only while armed;
-rejected/disarmed gestures report `other`. An accepted `67` event displays the
-host effect without sending a key. Exported headers support four or five
-classes; legacy headers without a class-count macro default to four.
+4 `67`. Twist toggles armed mode. The firmware reports each detected label
+with its armed state. The host suppresses disarmed swipes and `67`. An accepted
+`67` event displays the host effect without sending a key. Exported headers
+support four or five classes. Legacy headers without a class-count macro default
+to four.
 
 The checked-in `gesture_model.h` is exported from `models/FINAL/best.pkl`:
 20 trees, maximum depth 5, 55 features, five classes, threshold 0.4. To regenerate

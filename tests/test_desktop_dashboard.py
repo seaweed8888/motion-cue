@@ -3,6 +3,7 @@ import json
 from hashlib import sha256
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import threading
@@ -16,7 +17,7 @@ from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QMessageBox, QScrollArea
-from monitoring import dashboard
+from monitoring import dashboard, wifi_network
 from monitoring.event_router import Router
 from monitoring.live import LiveMonitor
 from .test_event_routing import Keyboard
@@ -47,6 +48,10 @@ def test_offline_and_error_states(app, settings):
     try:
         window.show()
         app.processEvents()
+        assert window.rotation.value() == 1.4
+        window.rotation.setValue(.7)
+        window.reset.click()
+        assert window.monitor.rotation_onset == 1.4
         assert window.threshold.lineEdit().width() > 50
         assert window.prediction.text() == "Idle"
         assert window.findChild(QFrame, "header") is None
@@ -60,7 +65,7 @@ def test_offline_and_error_states(app, settings):
         assert window.metrics["Connection"].text() == "Offline"
         assert not window.record.isEnabled() and not window.save.isEnabled()
         assert window.stop.isHidden() and window.save.isHidden() and window.discard.isHidden()
-        router.connection(False, error="MQTT worker stopped: startup failed")
+        router.connection(False, error="Wi-Fi: startup failed")
         window.refresh()
         assert "startup failed" in window.error.text()
         assert not window.record.isEnabled()
@@ -301,7 +306,7 @@ def test_health_updates_without_recoloring_sidebar_or_showing_connection_badge(a
         window.close()
 
 
-@pytest.mark.parametrize("transport", ["auto", "COM5", "mqtt", "wifi-loss", "hotspot", "all-lost",
+@pytest.mark.parametrize("transport", ["auto", "COM5", "tcp", "wifi-loss", "hotspot", "all-lost",
                                        "saved-usb", "switch-usb", "switch-auto"])
 def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tmp_path, transport):
     monkeypatch.setattr(dashboard, "gettempdir", lambda: str(tmp_path))
@@ -313,12 +318,19 @@ def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tm
             self.stop_event = threading.Event()
             self.closed = False
             self.router = router
+            self.config = config
+            self.host = config["bind"] if config else None
             self.telemetry = telemetry
             self.disconnected = disconnected
             assert callable(telemetry) and callable(disconnected)
             listeners.append(self)
 
         def run(self):
+            tcp_starts.append(self.host)
+            self.router.connection(True)
+            if (transport in ("tcp", "wifi-loss", "switch-usb", "switch-auto")
+                    or (transport == "hotspot" and self.config.get("wifi_profile"))):
+                self.telemetry(telemetry(device_id=self.router.device_id))
             self.stop_event.wait()
 
         def close(self):
@@ -327,7 +339,7 @@ def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tm
 
     listeners = []
     serial_ports = []
-    broker_starts = []
+    tcp_starts = []
     usb_starts = []
     wifi_requests = []
 
@@ -341,20 +353,11 @@ def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tm
             if transport in ("saved-usb", "switch-usb", "switch-auto"):
                 self.router.connection(True)
                 self.telemetry(telemetry(device_id=self.router.device_id))
-            super().run()
+            self.stop_event.wait()
             self.router.connection(False)
             self.disconnected()
 
-    def run_with_broker(config, listener):
-        broker_starts.append(config["broker"])
-        listener.router.connection(True)
-        if (transport in ("mqtt", "wifi-loss", "switch-usb", "switch-auto")
-                or (transport == "hotspot" and config.get("wifi_profile"))):
-            listener.telemetry(telemetry(device_id=listener.router.device_id))
-        listener.run()
-
-    monkeypatch.setattr(dashboard, "run_with_broker", run_with_broker)
-    monkeypatch.setattr(dashboard, "Listener", Listener)
+    monkeypatch.setattr(dashboard, "TcpListener", Listener)
     monkeypatch.setattr(dashboard, "SerialListener", SerialListener)
     monkeypatch.setattr(dashboard, "QApplication", lambda args: app)
     monkeypatch.setattr(dashboard, "QSettings", lambda *args: settings)
@@ -372,8 +375,8 @@ def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tm
     monkeypatch.chdir(tmp_path)
     maximized = []
     wifi_ready_at = None
-    expected = {"mqtt": "Wi-Fi / MQTT", "hotspot": "Test hotspot", "switch-auto": "Wi-Fi / MQTT"}.get(transport, "USB")
-    expects_wifi = transport in ("mqtt", "hotspot", "switch-auto")
+    expected = {"tcp": "Wi-Fi", "hotspot": "Test hotspot", "switch-auto": "Wi-Fi"}.get(transport, "USB")
+    expects_wifi = transport in ("tcp", "hotspot", "switch-auto")
     switched = False
 
     def observe():
@@ -395,20 +398,20 @@ def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tm
         if transport in ("saved-usb", "switch-usb", "switch-auto"):
             selected &= window.metrics["Telemetry"].text() == "Streaming"
         if transport == "wifi-loss":
-            selected = bool(usb_starts) and window.metrics["Transport"].text() == "Wi-Fi / MQTT · Disconnected"
+            selected = bool(usb_starts) and window.metrics["Transport"].text() == "Wi-Fi · Disconnected"
         if selected and (not expects_wifi or wifi_ready):
             maximized.append(window.isMaximized() and not window.isFullScreen())
             app.quit()
 
     example = Path(dashboard.__file__).with_name("config.example.json")
     config = json.loads(example.read_text(encoding="utf-8"))
-    config["fallback"] = {"broker": "192.0.2.2", "wifi_profile": "Test hotspot"}
+    config["fallback"] = {"bind": "192.0.2.2", "wifi_profile": "Test hotspot"}
     dual = tmp_path / "dual.json"
     dual.write_text(json.dumps(config), encoding="utf-8")
     args = {
         "auto": [],
         "COM5": ["--serial", "COM5"],
-        "mqtt": ["--config", str(example)],
+        "tcp": ["--config", str(example)],
         "wifi-loss": [],
         "hotspot": ["--config", str(dual)],
         "all-lost": ["--config", str(dual)],
@@ -428,7 +431,7 @@ def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tm
         watchdog.stop()
     assert maximized == [True]
     assert all(listener.closed for listener in listeners)
-    assert broker_starts == (["127.0.0.1", "192.0.2.2"] if transport in ("hotspot", "all-lost")
+    assert tcp_starts == (["127.0.0.1", "192.0.2.2"] if transport in ("hotspot", "all-lost")
                              else [] if transport in ("COM5", "saved-usb") else ["127.0.0.1"])
     assert serial_ports == ["COM5" if transport == "COM5" else "auto"]
     assert usb_starts == ([] if expects_wifi and transport != "switch-auto" else [True])
@@ -443,10 +446,10 @@ def test_main_starts_maximized_and_stops_listener(app, settings, monkeypatch, tm
 
 def test_repeated_wifi_outages_trigger_usb_fallback(monkeypatch):
     router = Router("test", Keyboard())
-    mqtt_stop = threading.Event()
+    tcp_stop = threading.Event()
     transports = []
     samples = iter((True, False, True, False))
-    mqtt = SimpleNamespace(router=router, stop_event=mqtt_stop, close=lambda: None)
+    tcp = SimpleNamespace(router=router, run=tcp_stop.wait, close=tcp_stop.set)
     usb = SimpleNamespace(stop_event=threading.Event())
     def stream(idle_timeout):
         transports.append("streaming")
@@ -454,11 +457,41 @@ def test_repeated_wifi_outages_trigger_usb_fallback(monkeypatch):
     usb.run = stream
     monitor = SimpleNamespace(snapshot=lambda: {"online": next(samples), "rate": 100, "nominal": 100},
                               disconnected=lambda: None)
-    monkeypatch.setattr(dashboard, "run_with_broker", lambda config, listener: listener.stop_event.wait())
 
-    dashboard.run_with_usb_fallback([({}, mqtt)], usb, monitor, transports.append)
+    dashboard.run_with_usb_fallback([({}, tcp)], usb, monitor, transports.append)
 
-    assert transports == ["Wi-Fi / MQTT", "USB", "streaming"]
+    assert transports == ["Wi-Fi", "USB", "streaming"]
+
+
+@pytest.mark.parametrize("alternate", [
+    {"network_name": "Hotspot", "wifi_profile": "Saved hotspot"},
+    {"wifi_profile": "Saved hotspot"},
+    {"network_name": "Hotspot"},
+])
+def test_wifi_matches_ssid_and_supports_fallback_profile_overrides(monkeypatch, alternate):
+    def connection(ssid, profile):
+        return f"    Name : Wi-Fi\n    SSID : {ssid}\n    Profile : {profile}\n"
+
+    interface = SimpleNamespace(stdout=connection("Campus", "Saved campus"))
+    monkeypatch.setattr(wifi_network, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(wifi_network, "subprocess", SimpleNamespace(
+        run=lambda *args, **kwargs: interface, CREATE_NO_WINDOW=0, TimeoutExpired=subprocess.TimeoutExpired))
+    monkeypatch.setattr("psutil.net_if_addrs", lambda: {
+        "Wi-Fi": [SimpleNamespace(family=socket.AF_INET, address="192.0.2.40", netmask="255.255.255.0")],
+    })
+    monkeypatch.setattr(dashboard, "TcpListener", lambda *args, **kwargs: None)
+    config = {"wifi_interface": "Wi-Fi", "network_name": "Campus",
+              "wifi_profile": "Saved campus", "fallback": alternate}
+    monitor = LiveMonitor("test")
+    (primary, _), (fallback, _) = dashboard.wireless_listeners(config, None, monitor)
+    endpoint = ("192.0.2.40", "192.0.2.255")
+    assert wifi_network.wifi_endpoint(primary) == endpoint
+    assert wifi_network.wifi_endpoint(fallback) is None
+    interface.stdout = connection("Hotspot", "Saved hotspot")
+    assert wifi_network.wifi_endpoint(primary) is None
+    assert wifi_network.wifi_endpoint(fallback) == endpoint
+    if "wifi_profile" not in alternate:
+        assert "wifi_profile" not in fallback
 
 
 def test_wireless_prefers_the_already_connected_network(monkeypatch):
@@ -468,11 +501,10 @@ def test_wireless_prefers_the_already_connected_network(monkeypatch):
     networks = []
     for name in ("Hotspot", "University Gateway"):
         config = dict(network_name=name, wifi_interface="Wi-Fi")
-        listener = SimpleNamespace(router=router, stop_event=threading.Event(), close=lambda: None)
+        listener = SimpleNamespace(router=router, run=usb.stop_event.set, close=lambda: None)
         networks.append((config, listener))
     monkeypatch.setattr(dashboard, "wifi_endpoint", lambda cfg: (
         ("192.0.2.2", "192.0.2.255") if cfg["network_name"] == "University Gateway" else None))
-    monkeypatch.setattr(dashboard, "run_with_broker", lambda *_: usb.stop_event.set())
     monitor = SimpleNamespace(disconnected=lambda: None)
 
     dashboard.try_wireless(networks, usb, monitor, routes.append)
@@ -490,11 +522,11 @@ def test_status_only_keeps_wifi_for_firmware_inference(monkeypatch, local_infere
     pulse = router.pulse()
     router.receive("status", dict(base, session=pulse["session"], lease=pulse["lease"]))
     monitor = LiveMonitor("test")
-    mqtt = SimpleNamespace(router=router, stop_event=threading.Event(), close=lambda: None)
+    tcp_stop = threading.Event()
+    tcp = SimpleNamespace(router=router, run=tcp_stop.wait, close=tcp_stop.set)
     usb = SimpleNamespace(stop_event=threading.Event())
     monkeypatch.setattr(dashboard, "WIFI_TIMEOUT", .05)
-    monkeypatch.setattr(dashboard, "run_with_broker", lambda _, listener: listener.stop_event.wait())
-    worker = threading.Thread(target=dashboard.try_wireless, args=([({}, mqtt)], usb, monitor, lambda _: None))
+    worker = threading.Thread(target=dashboard.try_wireless, args=([({}, tcp)], usb, monitor, lambda _: None))
     worker.start()
     try:
         worker.join(.35)
@@ -525,7 +557,7 @@ def test_unavailable_usb_returns_to_wireless(monkeypatch):
     routes = []
     listener = SimpleNamespace(router=router)
     replacement = SimpleNamespace(router=router)
-    monkeypatch.setattr(dashboard, "Listener", lambda *args, **kwargs: replacement)
+    monkeypatch.setattr(dashboard, "TcpListener", lambda *args, **kwargs: replacement)
     monkeypatch.setattr(dashboard, "try_wireless", lambda networks, *_: routes.append(networks[0][1]))
 
     def serial_attempt(idle_timeout):
@@ -549,13 +581,14 @@ def test_launch_help(module):
     assert "--config" in result.stdout and "--user" in result.stdout and "--enable-keyboard" not in result.stdout
 
 
-def test_bad_config_exits_before_opening_window(tmp_path, capsys):
+def test_bad_config_exits_before_opening_window(tmp_path, capsys, settings, monkeypatch):
+    monkeypatch.setattr(dashboard, "QSettings", lambda *args: settings)
     config = tmp_path/"bad.json"
-    config.write_text('{"device_id":"test"}')
+    config.write_text('{"device_id":"test","bind":"0.0.0.0"}')
     with pytest.raises(SystemExit) as error:
         dashboard.main(["--config", str(config)])
     assert error.value.code == 2
-    assert "broker must be" in capsys.readouterr().err
+    assert "bind must be" in capsys.readouterr().err
 
 
 def test_ball_reads_latest_pose_without_waiting_for_health_refresh(app, settings):
@@ -824,10 +857,9 @@ def test_failed_async_save_keeps_take_and_cancels_deferred_close(app, settings, 
         release.set()
         live.discard_recording()
         window.close()
-# Generated by Codex
 
 
-@pytest.mark.parametrize("loss", ["timeout", "restart", "broker"])
+@pytest.mark.parametrize("loss", ["timeout", "restart", "transport"])
 def test_firmware_presentation_mode_survives_device_loss_and_fast_reconnect(app, settings, loss):
     now = [100.]
     router = Router("test", Keyboard(), clock=lambda: now[0])
@@ -911,3 +943,4 @@ def test_firmware_presentation_stays_disarmed(app, settings, monkeypatch, disarm
             assert "Could not send a presentation key" in window.error.text()
     finally:
         window.close()
+# Generated by Codex

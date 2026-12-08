@@ -97,6 +97,8 @@ def test_train_routes_hard_examples_and_holds_out_other_sessions(tmp_path, monke
     hard_dir = tmp_path / "hard_examples"
     hard_dir.mkdir()
     (hard_dir / "hard-example-take.json").write_text(json.dumps(extra))
+    repeated = tmp_path / "overlapping-mining-batch.json"
+    repeated.write_text(json.dumps(extra))
     calls = []
 
     def augment_spy(windows, y, rng, paired, strength):
@@ -106,7 +108,7 @@ def test_train_routes_hard_examples_and_holds_out_other_sessions(tmp_path, monke
     monkeypatch.setattr(train, "augment_features", augment_spy)
     monkeypatch.setattr(sys, "argv", ["train", str(tmp_path / "events.json"),
                         str(tmp_path / "splits.json"), "--output", str(tmp_path / "model"),
-                        "--hard-examples", str(hard_dir), "--augment"])
+                        "--hard-examples", str(hard_dir), "--hard-examples", str(repeated), "--augment"])
     train.main()
     windows = [event["samples"] for event in events[:4] + extra]
     assert calls == [(windows, False, 1.0), (windows, True, 1.0)]

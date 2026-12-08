@@ -1,13 +1,13 @@
 # Windows host
 
-Use USB for training-data collection and Wi-Fi/MQTT for deployed inference.
+Use USB for training-data collection and direct Wi-Fi TCP for deployed inference.
 Collection uses `MOTIONCUE_WIRELESS 0`; wireless use requires rebuilding and
 flashing with `MOTIONCUE_WIRELESS 1`.
 
 For wireless presentation control, follow the [wireless setup](../firmware/README.md#wireless-setup),
 then run `python -m monitoring.dashboard --config monitoring/config.json`.
-The broker must listen on a LAN interface; the automatic loopback broker cannot
-accept connections from the board. The ESP32 firmware performs classification
+Configure the listener to use the laptop's LAN interface. The example config
+uses loopback for simulator testing. The ESP32 firmware performs classification
 using `models/FINAL/best.pkl` exported as C. To use a laptop model for
 presentation instead, select it and click **Load model**. Twist to turn
 Presentation mode on or off with either model. Gesture detection runs in both states.
@@ -18,15 +18,15 @@ then run `python monitoring/dashboard.py --serial` from the repository root to
 auto-detect a single supported adapter without waiting for Wi-Fi. Use `--serial COM5`
 to select the port explicitly. Close the flash monitor,
 press RESET, and keep the IMU still for startup calibration. USB streams directly
-into the studio without a broker. It retries disconnections and invalidates
+into the studio. It retries disconnections and invalidates
 interrupted recordings. Use this USB path for ordinary takes and hard examples.
 In the dashboard, choose **USB only** under **Connection & health** to switch to
 USB immediately and use it on future launches. Choose **Automatic**
 to restore wireless fallback. The selector is disabled during an active take.
-With no transport option, the dashboard tries the primary MQTT broker in
-`config.json` if present. An optional `fallback` object can override `broker`
-and specify a saved Windows `wifi_profile`. The dashboard requests that profile
-and tries its broker if the primary route fails. Fresh controller status keeps
+In Automatic mode, the dashboard listens on the primary Wi-Fi address in
+`config.json`. An optional `fallback` can override `bind` and specify a saved
+Windows `wifi_profile`. The dashboard tries that profile if the primary route fails.
+Fresh controller status keeps
 Wi-Fi available for controller gestures even without live telemetry. Laptop
 inference requires live telemetry. The dashboard switches to USB when neither
 wireless route works. The right-side **Transport** row shows the selected route.
@@ -38,16 +38,9 @@ PySide6/Qt studio, maximized on launch with normal title-bar window controls.
 Model and recording controls sit on the
 left, gesture motion and live inference in the center, and health on the right.
 You can also run `python dashboard.py` from this folder; its default
-config path does not depend on the working directory. Closing the window stops
-the MQTT listener and any local broker started by this dashboard.
-For plain loopback addresses (`127.0.0.1`, `localhost` or `::1`), the dashboard
-reuses an existing listener or starts its bundled Python MQTT broker in the
-background. No separate Mosquitto installation is needed. An existing broker
-is left running when the window closes. Startup failures appear in the dashboard. Broker refusals and rejected subscriptions
-show the cause or topic. The host becomes ready only after its subscriptions are
-accepted. Any MQTT disconnect immediately invalidates an active take, including
-reconnects between UI refreshes.
-Remote brokers require separate configuration.
+config path does not depend on the working directory. Closing the window stops its listener. Startup errors and controller
+authentication failures appear in the dashboard. A disconnect invalidates an
+active take, including reconnects between UI refreshes.
 The requirements use PySide6-Essentials, which includes Qt Widgets without the
 unused Qt add-ons and web engine.
 
@@ -78,7 +71,7 @@ fresh telemetry, the ball returns to center, turns gray and its trail clears.
 The left inspector has a steady gray background. The ball and health readings
 show telemetry state. Errors remain red. The native
 Windows title bar stays visible; there is no extra in-app header.
-Health includes broker and device state, telemetry freshness, actual timestamp
+Health includes transport and device state, telemetry freshness, actual timestamp
 sample rate, expected rate, gap/invalid-batch counts, inference skips and recent predictions.
 No values are fabricated when a sensor or trained model is absent.
 
@@ -90,7 +83,7 @@ runs outside the telemetry lock, with at most one waiting gesture window. Under
 overload, older waiting windows are replaced and counted as Inference skips;
 raw samples remain intact for recording. Results from an old model, threshold
 configuration or connection are ignored. Results over two seconds old are ignored.
-Display timing is best effort: device batching, USB/MQTT, OS scheduling and display
+Display timing is best effort: device batching, USB or Wi-Fi, OS scheduling and display
 refresh add latency beyond the desktop timer.
 
 ### Data collection
@@ -117,8 +110,7 @@ disabled. Use **Pre-model Data** for baseline recordings.
 Use **End session** when finished. The episode list appears after the first save
 or when reopening a session with saved episodes. It scrolls by wheel or keyboard.
 If a save fails, the take stays open for a retry. A requested close waits for an
-in-progress save. The device must supply calibrated SI-unit batches over USB or,
-for MQTT sources, publish them to `motioncue/<device_id>/telemetry`.
+in-progress save. The device must supply calibrated SI-unit batches over USB or as `telemetry` frames over TCP.
 
 Each saved mismatch goes into `data/<session>/processed/hard_examples/` as a
 separate JSON file containing the detected window, reviewed labels, and the
@@ -130,29 +122,30 @@ to replay these windows.
 
 Run `python monitoring/dashboard.py --config monitoring/config.example.json`
 and `python shared/examples/simulate.py` to exercise twist and swipe events over
-loopback MQTT. A twist arms keyboard output on Windows, so focus the app you
+loopback TCP. A twist arms keyboard output on Windows, so focus the app you
 intend to control before running the simulator.
 
-## Local wireless broker
+## Wireless listener
 
-Create a dedicated broker certificate with OpenSSL in a private directory:
+Create a dedicated host certificate and private key outside the repository:
 
 ```powershell
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -sha256 -nodes -days 3650 -subj /CN=motioncue-broker -addext subjectAltName=DNS:motioncue-broker -keyout broker-key.pem -out broker.pem
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -sha256 -nodes -days 3650 -subj /CN=motioncue-host -addext subjectAltName=DNS:motioncue-host -keyout host-key.pem -out host.pem
+python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-In ignored `monitoring/config.json`, set `start_local` and `tls` to `true`.
-Set `tls_cert` and `tls_key` to the certificate and private key paths. Supply
-distinct `username`/`password` and `device_username`/`device_password` pairs.
-Only the dashboard can publish controls, and only the controller can publish
-telemetry and events. Keep firewalls scoped to the controller and TCP port 1883.
+In ignored `monitoring/config.json`, set `device_id`, the laptop's LAN IPv4
+address in `bind`, and `port` (default 8765). Point `tls_cert` and `tls_key`
+at the certificate and key. Set `device_token` to the random token and put
+the same token in the firmware configuration. Keep the firewall scoped to
+the controller and this TCP port. Use one host application at a time.
 
-Use `wifi_interface` (usually `Wi-Fi`) and the primary SSID as `network_name`
-to bind to the adapter's current IPv4 address and announce it on UDP port 1884.
-The `fallback.wifi_profile` supplies the saved Windows profile and SSID for the
-alternate network. The board verifies the broker certificate after discovery.
-When Windows is already connected to either configured network, the launcher
-tries that network first before switching profiles.
+Set `wifi_interface` (usually `Wi-Fi`) and `network_name` to follow the
+adapter's current IPv4 address and announce it on subnet broadcast UDP port
+1884. Use the network's SSID for `network_name` and its saved Windows profile
+name for `wifi_profile`. Set an optional `fallback` object with any
+overrides. When Windows is already on one of the configured networks, the
+launcher tries that network first.
 
 ## 67 gesture effect
 

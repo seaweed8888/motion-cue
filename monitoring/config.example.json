@@ -1,8 +1,5 @@
 {
   "device_id": "controller01",
-  "broker": "127.0.0.1",
-  "port": 1883,
-  "username": null,
-  "password": null,
-  "tls": false
+  "bind": "127.0.0.1",
+  "port": 8765
 }

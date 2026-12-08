@@ -25,10 +25,11 @@ if __package__ in (None, ""):
 from monitoring.six_seven import SixSevenOverlay
 from monitoring.event_router import PresentationMode, Router
 from monitoring.keyboard_output import Keyboard
-from monitoring.local_broker import has_local_address, run_with_broker, wifi_endpoint
+from monitoring.wifi_network import has_local_address, wifi_endpoint
 from monitoring.live import FEATURE_VERSION, LABELS, ROOT, LiveMonitor, ModelApprovalRequired, saved_episodes
-from monitoring.mqtt_listener import Listener
+from monitoring.tcp_listener import TcpListener
 from monitoring.serial_listener import SerialListener
+from training.preprocess import DEFAULT_ACCELERATION_ONSET, DEFAULT_ROTATION_ONSET
 from training.session_paths import session_name
 
 
@@ -231,8 +232,8 @@ class Dashboard(QWidget):
         form = QFormLayout()
         form.setVerticalSpacing(12)
         self.threshold = self.spin(0, 1, .75, .05, "")
-        self.acceleration = self.spin(.61, 10, 1.2, .1, " m/s²")
-        self.rotation = self.spin(.36, 10, .7, .05, " rad/s")
+        self.acceleration = self.spin(.61, 10, DEFAULT_ACCELERATION_ONSET, .1, " m/s²")
+        self.rotation = self.spin(.36, 10, DEFAULT_ROTATION_ONSET, .05, " rad/s")
         form.addRow("Confidence", self.threshold)
         form.addRow("Accel. onset", self.acceleration)
         form.addRow("Gyro onset", self.rotation)
@@ -577,7 +578,7 @@ class Dashboard(QWidget):
 
     def motion_pose(self):
         x, y, online = self.monitor.motion_pose()
-        return x, y, online and self.router.broker
+        return x, y, online and self.router.connected
 
     def apply_thresholds(self):
         self.monitor.configure(self.threshold.value(), self.acceleration.value(), self.rotation.value())
@@ -587,8 +588,8 @@ class Dashboard(QWidget):
 
     def reset_thresholds(self):
         self.threshold.setValue(self.monitor.default_threshold)
-        self.acceleration.setValue(1.2)
-        self.rotation.setValue(.7)
+        self.acceleration.setValue(DEFAULT_ACCELERATION_ONSET)
+        self.rotation.setValue(DEFAULT_ROTATION_ONSET)
 
     def toggle_session(self):
         if self.monitor.recording is not None or self._jobs & {"session", "save"}:
@@ -672,10 +673,10 @@ class Dashboard(QWidget):
             switching_to_device = self.router.local_inference and not uses_local_model
             self.router.local_inference = uses_local_model
             host, live = self.router.snapshot(), self.monitor.snapshot()
-            if not host["broker"] and live["online"]:
+            if not host["connected"] and live["online"]:
                 self.monitor.disconnected()
                 live = self.monitor.snapshot()
-            ready = (not self._transport_switching and host["broker"]
+            ready = (not self._transport_switching and host["connected"]
                      and (live["online"] if uses_local_model else host["online"]))
             now = self.router.clock()
             mode = self.presentation_mode
@@ -773,7 +774,7 @@ class Dashboard(QWidget):
         if self._transport_switching:
             transport = "Switching…"
         armed = host["local_armed"] if host["local_inference"] else host["online"] and host["armed"]
-        values = {"Transport": transport, "Connection": "Connected" if host["broker"] else "Offline",
+        values = {"Transport": transport, "Connection": "Connected" if host["connected"] else "Offline",
                   "Controller": "Connected" if host["online"] else "Waiting",
                   "Telemetry": "Streaming" if live["online"] else "No signal",
                   "Sample rate": f"{live['rate']:.1f} Hz" if live["online"] else "—",
@@ -840,7 +841,7 @@ class Dashboard(QWidget):
         self.save.setVisible(state == "review")
         self.discard.setVisible(state != "idle")
         self.record.setEnabled(not self._transport_switching and idle and self.active_session is not None
-                               and live["online"] and host["broker"]
+                               and live["online"] and host["connected"]
                                and (not mining or self.monitor.model is not None) and "model" not in self._jobs)
         self.stop.setEnabled(state == "recording")
         self.save.setEnabled(review and not saving and not live["recording_error"] and (mismatch if mining else live["recording_count"] >= 3))
@@ -927,14 +928,14 @@ def try_wireless(networks, usb, monitor, transport_changed):
     if len(networks) > 1:
         networks = sorted(networks, key=lambda entry: not (
             entry[0].get("wifi_interface") and wifi_endpoint(entry[0])))
-    for config, mqtt in networks:
+    for config, listener in networks:
         if usb.stop_event.is_set():
             return
         profile = config.get("wifi_profile")
-        transport_changed(profile or config.get("network_name") or "Wi-Fi / MQTT")
+        transport_changed(profile or config.get("network_name") or "Wi-Fi")
         next_profile_attempt = 0
         timeout = ALTERNATE_WIFI_TIMEOUT if len(networks) > 1 else WIFI_TIMEOUT
-        wifi = threading.Thread(target=run_with_broker, args=(config, mqtt), daemon=True)
+        wifi = threading.Thread(target=listener.run, daemon=True)
         wifi.start()
         deadline = time.monotonic() + timeout
         was_online = False
@@ -943,23 +944,21 @@ def try_wireless(networks, usb, monitor, transport_changed):
             while wifi.is_alive() and not usb.stop_event.wait(.1):
                 now = time.monotonic()
                 if profile and sys.platform == "win32" and now >= next_profile_attempt:
-                    if config.get("start_local") and (wifi_endpoint(config) if config.get("wifi_interface")
-                                                      else has_local_address(config["broker"])):
+                    if (wifi_endpoint(config) if config.get("wifi_interface")
+                            else has_local_address(str(listener.host))):
                         profile = None
                     else:
                         try:
-                            result = subprocess.run(["netsh", "wlan", "connect", f"name={profile}"],
-                                                    capture_output=True, timeout=5,
-                                                    creationflags=subprocess.CREATE_NO_WINDOW)
-                            if result.returncode == 0 and not config.get("start_local"):
-                                profile = None
+                            subprocess.run(["netsh", "wlan", "connect", f"name={profile}"],
+                                           capture_output=True, timeout=5,
+                                           creationflags=subprocess.CREATE_NO_WINDOW)
                         except (OSError, subprocess.TimeoutExpired):
                             pass
                     next_profile_attempt = now + WIFI_PROFILE_RETRY
                 live = monitor.snapshot()
-                with mqtt.router.lock:
-                    mqtt.router.expire(mqtt.router.clock())
-                    device_ready = mqtt.router.online and not mqtt.router.local_inference
+                with listener.router.lock:
+                    listener.router.expire(listener.router.clock())
+                    device_ready = listener.router.online and not listener.router.local_inference
                 if device_ready or (live["online"] and live["rate"] >= .8 * live["nominal"]):
                     was_online = True
                     deadline = time.monotonic() + WIFI_TIMEOUT
@@ -971,12 +970,13 @@ def try_wireless(networks, usb, monitor, transport_changed):
                         break
                     last_outage = now
         finally:
-            mqtt.stop_event.set()
+            listener.close()
             wifi.join()
-            mqtt.close()
         monitor.disconnected()
-        with mqtt.router.lock:
-            mqtt.router.keyboard.enabled = False
+        with listener.router.lock:
+            listener.router.keyboard.enabled = False
+
+
 def run_with_usb_fallback(networks, usb, monitor, transport_changed):
     while not usb.stop_event.is_set():
         try_wireless(networks, usb, monitor, transport_changed)
@@ -985,7 +985,7 @@ def run_with_usb_fallback(networks, usb, monitor, transport_changed):
         transport_changed("USB")
         usb.run(idle_timeout=USB_RETRY_TIMEOUT)
         if not usb.stop_event.is_set():
-            networks = [(config, Listener(config, listener.router, telemetry=monitor.receive,
+            networks = [(config, TcpListener(config, listener.router, telemetry=monitor.receive,
                                          disconnected=monitor.disconnected))
                         for config, listener in networks]
 
@@ -999,8 +999,15 @@ def controller_config(config_path):
 
 def wireless_listeners(config, router, monitor):
     fallback = config.get("fallback")
-    candidates = [config, {**config, **fallback}] if fallback else [config]
-    return [(candidate, Listener(candidate, router, telemetry=monitor.receive,
+    candidates = [config]
+    if fallback:
+        alternate = {**config, **fallback}
+        if fallback.get("wifi_profile") and "network_name" not in fallback:
+            alternate.pop("network_name", None)
+        if fallback.get("network_name") and "wifi_profile" not in fallback:
+            alternate.pop("wifi_profile", None)
+        candidates.append(alternate)
+    return [(candidate, TcpListener(candidate, router, telemetry=monitor.receive,
                                  disconnected=monitor.disconnected)) for candidate in candidates]
 
 
@@ -1040,7 +1047,7 @@ def lock_controller(device_id):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Open the Motion Cue desktop IMU and model studio")
-    parser.add_argument("--config", type=Path, help="Use this device and MQTT broker configuration")
+    parser.add_argument("--config", type=Path, help="Use this device and Wi-Fi configuration")
     parser.add_argument("--user", help="Recording user ID. Defaults to the saved user or Windows account.")
     parser.add_argument("--serial", metavar="PORT", nargs="?", const="auto",
                         help="Use USB directly, with an optional port such as COM5")
@@ -1066,7 +1073,7 @@ def main(argv=None):
 
     def launch_transport():
         window._live_transport = None
-        window.set_transport((networks[0][0].get("network_name") or "Wi-Fi / MQTT") if networks else "USB")
+        window.set_transport((networks[0][0].get("network_name") or "Wi-Fi") if networks else "USB")
         return start_transport(networks, usb, monitor, window.transport_changed.emit)
 
     worker = launch_transport()

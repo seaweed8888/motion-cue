@@ -16,8 +16,8 @@ def test_segmentation_and_mode(tmp_path):
 #include "motioncue.h"
 #include <cassert>
 #include <iostream>
-int main(){motioncue::ControlMode m;assert(!m.gesture(1));assert(!m.gesture(3));
-assert(m.armed);assert(m.gesture(1));assert(!m.gesture(3));assert(!m.armed);
+int main(){motioncue::ControlMode m;m.gesture(1);assert(!m.armed);m.gesture(3);
+assert(m.armed);m.gesture(1);assert(m.armed);m.gesture(3);assert(!m.armed);
 motioncue::Session connection;connection.pulse("one","a",0);connection.mode.armed=true;
 connection.tick(1201);assert(!connection.mode.armed);assert(!connection.live);
 connection.pulse("two","b",1300,"stale-arm",true);assert(!connection.mode.armed);
@@ -25,7 +25,7 @@ int label=motioncue::classify(motioncue::Features{});assert(label>=0 && label<=4
 motioncue::Segmenter s;motioncue::Sample r;int count=0;
 while(std::cin>>r.t){for(float& x:r.axis)std::cin>>x;if(s.push(r))++count;}
 std::cout<<count;}
-''', ["firmware/src/segmenter.cpp","firmware/src/control_mode.cpp","firmware/src/mqtt_client.cpp",
+''', ["firmware/src/segmenter.cpp","firmware/src/control_mode.cpp","firmware/src/session.cpp",
       "firmware/src/main.cpp","firmware/src/features.cpp","firmware/src/classifier.cpp"])
     assert int(run(executable,samples))==len(expected)
     still=np.zeros((400,7),dtype=np.float32);still[:,0]=np.arange(400)/100;still[:,3]=9.81
@@ -47,6 +47,7 @@ def test_segment_windows_match_firmware(tmp_path, rate):
     samples[:, 0] = np.arange(len(samples)) / rate
     samples[:, 3] = 9.81
     samples[rate//2:3*rate//5, 4] = 2
+    samples[3*rate//2:8*rate//5, 4] = 1
     expected = list(segment(samples))
     assert len(expected) == 1
     executable = compile_cpp(tmp_path, '''

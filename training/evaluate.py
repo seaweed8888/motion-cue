@@ -1,6 +1,9 @@
 import argparse
+from contextlib import contextmanager
+import errno
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import pickle
 import shutil
@@ -10,6 +13,26 @@ from .features import extract
 from .preprocess import check_unique_events, read_event_sources
 from .report import predict_labels, save_confusion_matrix
 from .train import held_out_misses, holdout_fingerprint, split_events
+
+
+@contextmanager
+def evaluation_lock(output):
+    output = output.resolve()
+    # Keep the file in place so all writers lock the same file even across process exits.
+    with (output.parent / f".{output.name}.evaluation.lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            raise SystemExit(f"Another evaluation is writing to {output}") from None
+        yield
 
 
 def main():
@@ -57,7 +80,9 @@ def main():
                    confusion_matrix=confusion_matrix(truth, prediction, labels=labels).tolist(),
                    full_pipeline_metrics="Not measured: requires continuous real handling trials")
     output.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=output.parent) as temporary:
+    with evaluation_lock(output), TemporaryDirectory(dir=output.parent) as temporary:
+        if output.exists() and not args.overwrite:
+            parser.error(f"Evaluation folder already exists: {output}. Use --overwrite or choose another --output.")
         staging = Path(temporary)
         save_confusion_matrix(truth, prediction, staging / "confusion_matrix.png",
                               f"{'SYNTHETIC FIXTURE · ' if synthetic else ''}{args.split}",

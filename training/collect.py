@@ -1,4 +1,4 @@
-"""Record MQTT acquisition timestamps; annotate boundaries after capture."""
+"""Record wireless acquisition timestamps; annotate boundaries after capture."""
 import argparse
 import json
 from pathlib import Path
@@ -6,7 +6,9 @@ import sys
 import threading
 import time
 import uuid
-import paho.mqtt.client as mqtt
+from monitoring.event_router import Router
+from monitoring.keyboard_output import Keyboard
+from monitoring.tcp_listener import TcpListener
 from .session_paths import save_new_json, session_name
 from .telemetry import count_gaps, parse_telemetry
 
@@ -44,31 +46,22 @@ def main():
     last_received = None
     started = time.monotonic()
     lock = threading.Lock()
-    state = "recording" if args.seconds is not None else "idle"
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    if config.get("username"):
-        client.username_pw_set(config["username"], config.get("password"))
-    if config.get("tls"):
-        client.tls_set()
-    def connected(c, u, f, reason, props):
-        if not reason.is_failure:
-            c.subscribe(f"motioncue/{config['device_id']}/telemetry", qos=0)
+    state = "idle"
+    router = Router(config["device_id"], Keyboard())
+
     def check_silence():
         last = last_received if last_received is not None else started
         if state == "recording" and not failures and time.monotonic() - last > 1.5:
             failures.append("Telemetry stopped during capture; discard and record again")
 
-    def received(c, u, msg):
+    def received(doc):
         nonlocal synthetic, last_received
         with lock:
             check_silence()
             if state != "recording" or failures:
                 return
             try:
-                if msg.retain or len(msg.payload) > 65536:
-                    raise ValueError("Retained/oversize telemetry")
-                doc = json.loads(msg.payload)
-                batch, meta = parse_telemetry(doc, config["device_id"], msg.retain)
+                batch, meta = parse_telemetry(doc, config["device_id"], False)
                 if metadata and metadata != meta:
                     raise ValueError("Device restarted or metadata changed")
                 if count_gaps(batch[:, 0], meta["sample_rate_hz"], samples[-1][0] if samples else None):
@@ -81,10 +74,10 @@ def main():
                 if not failures:
                     failures.append(str(exc))
 
-    def disconnected(*unused):
+    def disconnected():
         with lock:
             if state == "recording" and not failures:
-                failures.append("MQTT disconnected during capture; discard and record again")
+                failures.append("Wireless connection closed during capture; discard and record again")
 
     def save(number):
         if failures or not samples:
@@ -103,12 +96,18 @@ def main():
         save_new_json(path, doc)
         print(f"Saved {len(samples)} samples to {path}. Add labeled boundaries before preprocessing.")
 
-    client.on_connect, client.on_message = connected, received
-    client.on_disconnect = disconnected
-    client.connect(config["broker"], config.get("port",1883), 5)
-    client.loop_start()
+    listener = TcpListener(config, router, received, disconnected)
+    worker = threading.Thread(target=listener.run)
+    worker.start()
     try:
         if args.seconds is not None:
+            deadline = time.monotonic() + 12
+            while not router.connected:
+                if not worker.is_alive() or time.monotonic() >= deadline:
+                    raise ValueError(router.error or "No wireless controller connected")
+                worker.join(.05)
+            with lock:
+                state, started = "recording", time.monotonic()
             print(f"Collecting for {args.seconds:g} seconds...")
             time.sleep(args.seconds)
             with lock:
@@ -134,8 +133,8 @@ def main():
                 if key == "v":
                     if state != "idle":
                         print("\nStop and save or discard the current recording first.")
-                    elif not client.is_connected():
-                        print("\nBroker offline. Waiting for connection; press V to retry.")
+                    elif not router.connected:
+                        print("\nController offline. Waiting for connection; press V to retry.")
                     else:
                         state, started, last_count = "recording", time.monotonic(), -1
                         last_received = None
@@ -177,8 +176,8 @@ def main():
     finally:
         with lock:
             state = "idle"
-        client.disconnect()
-        client.loop_stop()
+        listener.close()
+        worker.join()
 
 
 if __name__ == "__main__":

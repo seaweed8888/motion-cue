@@ -193,6 +193,8 @@ def main():
         misses.extend(doc.get("missed_annotations", []))
     check_unique_events(events)
     labels_by_window = {event_window_key(event): event["label"] for event in events} if args.hard_examples else {}
+    replayed = {}
+    synthetic_replay = False
     splits = json.loads(Path(args.splits).read_text())
     for source in args.hard_examples or ():
         path = Path(source)
@@ -201,15 +203,22 @@ def main():
             raise ValueError(f"No saved hard examples in {path}")
         extra = [event for file in files for event in json.loads(file.read_text(encoding="utf-8"))]
         for event in extra:
-            if session_key(event) not in splits["train"]:
+            session = session_key(event)
+            if session not in splits["train"]:
                 raise ValueError("Hard examples must belong to training sessions")
             if event["label"] not in range(5):
                 raise ValueError("Hard examples need a reviewed label from 0 to 4")
             window = event_window_key(event)
             if labels_by_window.setdefault(window, event["label"]) != event["label"]:
                 raise ValueError(f"Conflicting labels for recording {window[0]} at {window[1]}–{window[2]} s")
-        events += extra
-    synthetic_data = any(e.get("synthetic") for e in (*events, *misses))
+            synthetic_replay |= bool(event.get("synthetic"))
+            if window in replayed:
+                if replayed[window] != session:
+                    raise ValueError("recording_id must be globally unique")
+                continue
+            replayed[window] = session
+            events.append(event)
+    synthetic_data = synthetic_replay or any(e.get("synthetic") for e in (*events, *misses))
     if synthetic_data and not args.allow_synthetic:
         raise ValueError("Synthetic fixtures require --allow-synthetic; not measured performance")
     coverage = ("train", "validation")

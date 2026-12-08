@@ -9,9 +9,12 @@ from .features import validate
 from .session_paths import check_session_spelling, session_key
 from .telemetry import count_gaps, sample_rate
 
+DEFAULT_ACCELERATION_ONSET = 1.2
+DEFAULT_ROTATION_ONSET = 1.4
+
 
 class Segmenter:
-    def __init__(self, acceleration_onset=1.2, rotation_onset=.7):
+    def __init__(self, acceleration_onset=DEFAULT_ACCELERATION_ONSET, rotation_onset=DEFAULT_ROTATION_ONSET):
         self.acceleration_onset, self.rotation_onset = acceleration_onset, rotation_onset
         self.baseline = None
         self.pre = deque(maxlen=32)

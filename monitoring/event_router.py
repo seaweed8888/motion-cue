@@ -26,7 +26,7 @@ class Router:
         self.lock = threading.RLock()
         self.history = deque(maxlen=100)
         self.mappings = {"swipe_left": "Left", "swipe_right": "Right"}
-        self.broker = False
+        self.connected = False
         self.error = None
         self.boot = None
         self.disable_keyboard_on_disconnect = False
@@ -49,7 +49,7 @@ class Router:
 
     def connection(self, connected, error=None):
         with self.lock:
-            self.broker = connected
+            self.connected = connected
             self.error = error
             self.reset()
 
@@ -91,7 +91,7 @@ class Router:
     def local_gesture(self, gesture):
         with self.lock:
             self.expire(self.clock())
-            if not (self.local_inference and self.broker):
+            if not (self.local_inference and self.connected):
                 return "suppressed"
             if gesture == "twist":
                 self.local_armed = not self.local_armed
@@ -111,7 +111,7 @@ class Router:
 
     def receive(self, kind, msg, retained=False):
         with self.lock:
-            if retained or not isinstance(msg, dict) or not self.broker:
+            if retained or not isinstance(msg, dict) or not self.connected:
                 return "invalid"
             if type(msg.get("v")) is not int or msg["v"] != 1 or msg.get("device_id") != self.device_id:
                 return "invalid"
@@ -186,7 +186,7 @@ class Router:
     def snapshot(self):
         with self.lock:
             self.expire(self.clock())
-            return dict(broker=self.broker, error=self.error, online=self.online, armed=self.armed,
+            return dict(connected=self.connected, error=self.error, online=self.online, armed=self.armed,
                         session=self.session, device_mode=self.device_mode,
                         local_inference=self.local_inference, local_armed=self.local_armed,
                         pending=self.pending, mode_ack=self.mode_ack, mappings=self.mappings.copy(),

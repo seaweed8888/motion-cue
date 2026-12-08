@@ -11,7 +11,7 @@ import uuid
 
 import numpy as np
 from training.features import FEATURE_COUNT, FEATURE_VERSION, extract
-from training.preprocess import Segmenter
+from training.preprocess import DEFAULT_ACCELERATION_ONSET, DEFAULT_ROTATION_ONSET, Segmenter
 from training.session_paths import save_new_json, session_name, saved_episodes as session_episodes
 from training.telemetry import count_gaps, parse_telemetry
 
@@ -45,7 +45,9 @@ class LiveMonitor:
         self.model_path = None
         self.synthetic_model = False
         self.default_threshold = .75
-        self.threshold, self.acceleration_onset, self.rotation_onset = .75, 1.2, .7
+        self.threshold = self.default_threshold
+        self.acceleration_onset = DEFAULT_ACCELERATION_ONSET
+        self.rotation_onset = DEFAULT_ROTATION_ONSET
         self.segmenter = Segmenter()
         self.last_seen = None
         self.connected = False
