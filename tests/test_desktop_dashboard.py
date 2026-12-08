@@ -48,10 +48,12 @@ def test_offline_and_error_states(app, settings):
     try:
         window.show()
         app.processEvents()
-        assert window.rotation.value() == 1.4
-        window.rotation.setValue(.7)
+        assert (window.threshold.value(), window.acceleration.value(), window.rotation.value()) == (.4, 1.2, .7)
+        window.threshold.setValue(.8)
+        window.acceleration.setValue(2.)
+        window.rotation.setValue(1.4)
         window.reset.click()
-        assert window.monitor.rotation_onset == 1.4
+        assert (window.monitor.threshold, window.monitor.acceleration_onset, window.monitor.rotation_onset) == (.4, 1.2, .7)
         assert window.threshold.lineEdit().width() > 50
         assert window.prediction.text() == "Idle"
         assert window.findChild(QFrame, "header") is None
@@ -463,6 +465,31 @@ def test_repeated_wifi_outages_trigger_usb_fallback(monkeypatch):
     assert transports == ["Wi-Fi", "USB", "streaming"]
 
 
+def test_deployment_wifi_timeout_is_shared_across_profiles(monkeypatch):
+    router = Router("test", Keyboard())
+    tcp_stop = threading.Event()
+    tcp = SimpleNamespace(router=router, run=tcp_stop.wait, close=tcp_stop.set)
+    monitor = SimpleNamespace(snapshot=lambda: {"online": False}, disconnected=lambda: None)
+    clock = 0.
+    stopped = threading.Event()
+    transports = []
+
+    def wait(seconds):
+        nonlocal clock
+        clock = round(clock + seconds, 6)
+        return stopped.is_set()
+
+    usb = SimpleNamespace(stop_event=SimpleNamespace(is_set=stopped.is_set, wait=wait),
+                          run=lambda idle_timeout: stopped.set())
+    monkeypatch.setattr(dashboard, "time", SimpleNamespace(monotonic=lambda: clock))
+
+    dashboard.run_with_usb_fallback([({"network_name": "Primary"}, tcp), ({"network_name": "Alternate"}, tcp)],
+                                    usb, monitor, lambda name: transports.append((name, clock)), wifi_timeout=3)
+
+    assert transports == [("Primary", 0.), ("USB", 3.)]
+    assert tcp_stop.is_set() and stopped.is_set()
+
+
 @pytest.mark.parametrize("alternate", [
     {"network_name": "Hotspot", "wifi_profile": "Saved hotspot"},
     {"wifi_profile": "Saved hotspot"},
@@ -652,7 +679,7 @@ def test_model_loading_leaves_ui_responsive(app, settings, monkeypatch, tmp_path
         wait_until(app, lambda: "model" not in window._jobs)
         window.close()
     assert live.model is None  # Closing invalidates in-flight inference.
-    assert window.threshold.value() == .75 and live.default_threshold == .85
+    assert window.threshold.value() == .4 and live.default_threshold == .85
     assert window.models.isEnabled()
 
 

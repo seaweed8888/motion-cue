@@ -3,7 +3,7 @@
 ## Final deployed model
 
 `FINAL/best.pkl` is the selected deployment artifact: 20 Random Forest trees,
-maximum depth 5, 55 float features, classes 0–4 and rejection threshold 0.30.
+maximum depth 5, 55 float features, classes 0–4 and rejection threshold 0.4.
 It is marked non-synthetic. `firmware/include/gesture_model.h` and its JSON
 sidecar are exported from this file. Re-export and rebuild whenever it changes;
 the export parity test checks that the committed header matches the artifact.

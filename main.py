@@ -99,7 +99,7 @@ def main(argv=None):
     timer = QTimer()
     timer.timeout.connect(deployment.poll)
     previous_handler = signal.signal(signal.SIGINT, lambda *_: app.quit())
-    worker = start_transport(networks, usb, monitor, deployment.set_transport)
+    worker = start_transport(networks, usb, monitor, deployment.set_transport, wifi_timeout=3)
     try:
         timer.start(50)
         return app.exec()

@@ -15,7 +15,7 @@ def has_local_address(host):
         return False
 
 
-def wifi_endpoint(config):
+def wifi_endpoint(config, *, timeout=2):
     if sys.platform != "win32":
         return None
     import psutil
@@ -26,7 +26,7 @@ def wifi_endpoint(config):
     name = ssid or config["wifi_profile"]
     try:
         result = subprocess.run(["netsh", "wlan", "show", "interfaces"], capture_output=True,
-                                text=True, timeout=2, creationflags=subprocess.CREATE_NO_WINDOW)
+                                text=True, timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
         return None
     interfaces = re.split(r"(?m)^\s*Name\s*:\s*", result.stdout)

@@ -10,7 +10,7 @@ from .session_paths import check_session_spelling, session_key
 from .telemetry import count_gaps, sample_rate
 
 DEFAULT_ACCELERATION_ONSET = 1.2
-DEFAULT_ROTATION_ONSET = 1.4
+DEFAULT_ROTATION_ONSET = 0.7
 
 
 class Segmenter:

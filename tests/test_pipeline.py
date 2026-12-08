@@ -49,7 +49,7 @@ def test_segment_windows_match_firmware(tmp_path, rate):
     samples[rate//2:3*rate//5, 4] = 2
     samples[3*rate//2:8*rate//5, 4] = 1
     expected = list(segment(samples))
-    assert len(expected) == 1
+    assert len(expected) == 2
     executable = compile_cpp(tmp_path, '''
 #include "motioncue.h"
 #include <iostream>
@@ -62,7 +62,7 @@ for(float x:sample.axis)std::cout<<" "<<x;
 std::cout<<"\\n";}}}}
 ''', ["firmware/src/segmenter.cpp"])
     actual = np.fromstring(run(executable, samples), sep=" ").reshape(-1, 7)
-    np.testing.assert_allclose(actual, expected[0], rtol=1e-7, atol=1e-7)
+    np.testing.assert_allclose(actual, np.concatenate(expected), rtol=1e-7, atol=1e-7)
 
 
 @pytest.mark.parametrize("rate", [100, 500])

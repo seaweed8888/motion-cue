@@ -55,8 +55,9 @@ collect training data.
 ## Run without a dashboard
 
 Run `.venv/Scripts/python main.py` from the repository root for presentations.
-It loads `models/FINAL/best.pkl`, tries Wi-Fi before USB, and prints each
-classification with the current Presentation mode and connection in the terminal. Twist to
+It loads `models/FINAL/best.pkl` and tries USB if the controller hasn't connected
+over Wi-Fi after three seconds. It prints each classification with the current
+Presentation mode and connection in the terminal. Twist to
 arm or disarm slide keys. A detected **67**
 plays the desktop overlay in either state. Press Ctrl+C to exit. You can select
 a USB port with `--serial COM5` or a trusted production model with `--model`.

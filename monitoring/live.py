@@ -44,7 +44,7 @@ class LiveMonitor:
         self.model = None
         self.model_path = None
         self.synthetic_model = False
-        self.default_threshold = .75
+        self.default_threshold = .4
         self.threshold = self.default_threshold
         self.acceleration_onset = DEFAULT_ACCELERATION_ONSET
         self.rotation_onset = DEFAULT_ROTATION_ONSET

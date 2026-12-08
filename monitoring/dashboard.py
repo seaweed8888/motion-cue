@@ -231,7 +231,7 @@ class Dashboard(QWidget):
         left_layout.addWidget(text_label("Fine tuning", "section"))
         form = QFormLayout()
         form.setVerticalSpacing(12)
-        self.threshold = self.spin(0, 1, .75, .05, "")
+        self.threshold = self.spin(0, 1, self.monitor.default_threshold, .05, "")
         self.acceleration = self.spin(.61, 10, DEFAULT_ACCELERATION_ONSET, .1, " m/s²")
         self.rotation = self.spin(.36, 10, DEFAULT_ROTATION_ONSET, .05, " rad/s")
         form.addRow("Confidence", self.threshold)
@@ -924,12 +924,22 @@ WIFI_OUTAGE_WINDOW = 30
 USB_RETRY_TIMEOUT = 8
 
 
-def try_wireless(networks, usb, monitor, transport_changed):
+def try_wireless(networks, usb, monitor, transport_changed, wifi_timeout=None):
+    shared_deadline = time.monotonic() + wifi_timeout if wifi_timeout is not None else None
+
+    def current_endpoint(config):
+        if shared_deadline is None:
+            return wifi_endpoint(config)
+        remaining = shared_deadline - time.monotonic()
+        return remaining > 0 and wifi_endpoint(config, timeout=min(2, remaining))
+
     if len(networks) > 1:
         networks = sorted(networks, key=lambda entry: not (
-            entry[0].get("wifi_interface") and wifi_endpoint(entry[0])))
+            entry[0].get("wifi_interface") and current_endpoint(entry[0])))
     for config, listener in networks:
         if usb.stop_event.is_set():
+            return
+        if shared_deadline is not None and time.monotonic() >= shared_deadline:
             return
         profile = config.get("wifi_profile")
         transport_changed(profile or config.get("network_name") or "Wi-Fi")
@@ -937,31 +947,37 @@ def try_wireless(networks, usb, monitor, transport_changed):
         timeout = ALTERNATE_WIFI_TIMEOUT if len(networks) > 1 else WIFI_TIMEOUT
         wifi = threading.Thread(target=listener.run, daemon=True)
         wifi.start()
-        deadline = time.monotonic() + timeout
+        deadline = shared_deadline if shared_deadline is not None else time.monotonic() + timeout
         was_online = False
         last_outage = float("-inf")
         try:
             while wifi.is_alive() and not usb.stop_event.wait(.1):
                 now = time.monotonic()
-                if profile and sys.platform == "win32" and now >= next_profile_attempt:
-                    if (wifi_endpoint(config) if config.get("wifi_interface")
+                if profile and sys.platform == "win32" and next_profile_attempt <= now < deadline:
+                    if (current_endpoint(config) if config.get("wifi_interface")
                             else has_local_address(str(listener.host))):
                         profile = None
                     else:
+                        profile_timeout = 5 if shared_deadline is None else min(5, deadline - time.monotonic())
                         try:
-                            subprocess.run(["netsh", "wlan", "connect", f"name={profile}"],
-                                           capture_output=True, timeout=5,
-                                           creationflags=subprocess.CREATE_NO_WINDOW)
+                            if profile_timeout > 0:
+                                subprocess.run(["netsh", "wlan", "connect", f"name={profile}"],
+                                               capture_output=True, timeout=profile_timeout,
+                                               creationflags=subprocess.CREATE_NO_WINDOW)
                         except (OSError, subprocess.TimeoutExpired):
                             pass
                     next_profile_attempt = now + WIFI_PROFILE_RETRY
                 live = monitor.snapshot()
                 with listener.router.lock:
                     listener.router.expire(listener.router.clock())
-                    device_ready = listener.router.online and not listener.router.local_inference
-                if device_ready or (live["online"] and live["rate"] >= .8 * live["nominal"]):
+                    online = listener.router.online
+                    device_ready = online and not listener.router.local_inference
+                telemetry_ready = live["online"] and live["rate"] >= .8 * live["nominal"]
+                if device_ready or (telemetry_ready and (shared_deadline is None or online)):
                     was_online = True
-                    deadline = time.monotonic() + WIFI_TIMEOUT
+                    deadline = time.monotonic() + (WIFI_TIMEOUT if wifi_timeout is None else wifi_timeout)
+                    if shared_deadline is not None:
+                        shared_deadline = deadline
                 elif time.monotonic() >= deadline:
                     break
                 elif was_online:
@@ -977,9 +993,9 @@ def try_wireless(networks, usb, monitor, transport_changed):
             listener.router.keyboard.enabled = False
 
 
-def run_with_usb_fallback(networks, usb, monitor, transport_changed):
+def run_with_usb_fallback(networks, usb, monitor, transport_changed, wifi_timeout=None):
     while not usb.stop_event.is_set():
-        try_wireless(networks, usb, monitor, transport_changed)
+        try_wireless(networks, usb, monitor, transport_changed, wifi_timeout)
         if usb.stop_event.is_set():
             break
         transport_changed("USB")
@@ -1023,9 +1039,9 @@ def configured_transport(config, serial):
     return router, monitor, usb, [] if serial else wireless_listeners(config, router, monitor)
 
 
-def start_transport(networks, usb, monitor, transport_changed):
+def start_transport(networks, usb, monitor, transport_changed, *, wifi_timeout=None):
     worker = (threading.Thread(target=run_with_usb_fallback,
-                               args=(networks, usb, monitor, transport_changed), daemon=True)
+                               args=(networks, usb, monitor, transport_changed, wifi_timeout), daemon=True)
               if networks else threading.Thread(target=usb.run, daemon=True))
     worker.start()
     return worker

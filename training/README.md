@@ -78,7 +78,7 @@ Preprocessing a session folder reads its `raw/*.json` files and writes
 with its file and timestamp. Capture
 records continuous calibrated six-channel samples. Add `boundaries` entries
 `{"start":1.0,"end":1.4,"label":3}` in acquisition seconds before preprocessing.
-The default motion onset thresholds are 1.2 m/s² and 1.4 rad/s. Use the
+The default motion onset thresholds are 1.2 m/s² and 0.7 rad/s. Use the
 original processed events when evaluating a model with saved holdout fingerprints.
 Give each gesture its own annotation. Preprocessing flags an annotation that
 matches multiple detected windows. Unannotated segments become class 0 (other).

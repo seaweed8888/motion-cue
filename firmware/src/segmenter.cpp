@@ -17,7 +17,7 @@ bool Segmenter::push(const Sample& s) {
         float d=s.axis[a]-baseline[a];acc+=d*d;gyro+=s.axis[a+3]*s.axis[a+3];
         magnitude+=s.axis[a]*s.axis[a];reference+=baseline[a]*baseline[a];
     }
-    bool moving=acc>1.2f*1.2f || gyro>1.4f*1.4f;
+    bool moving=acc>1.2f*1.2f || gyro>.7f*.7f;
     // Settling ignores final tilt: a handheld controller rarely returns to its exact start angle.
     // During capture, the still reading before onset is also accepted, since vigorous
     // motion can drag the running baseline away from rest.

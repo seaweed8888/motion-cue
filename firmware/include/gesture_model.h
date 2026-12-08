@@ -635,4 +635,4 @@ int gesture_model_predict_proba(const float *features, int32_t features_length, 
     
 #define MOTIONCUE_CLASS_COUNT 5
 #define MOTIONCUE_MODEL_READY 1
-#define MOTIONCUE_THRESHOLD 0.3f
+#define MOTIONCUE_THRESHOLD 0.4f

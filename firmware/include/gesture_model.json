@@ -4,5 +4,5 @@
   "synthetic": false,
   "leaf_bits": 8,
   "dtype": "float",
-  "threshold": 0.3
+  "threshold": 0.4
 }
