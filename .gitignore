@@ -10,9 +10,14 @@ firmware/sdkconfig.old
 *.log
 monitoring/config.json
 firmware/include/config.h
+/PCB_Hardware/.history/
 data/**/raw/
 data/**/processed/
 /graphify-out/
-/docs/
+/docs/*
+!/docs/previews/
+/docs/previews/*
+!/docs/previews/dashboard-live.png
+!/docs/previews/dashboard-capture.png
 .impeccable/
 .vscode/
